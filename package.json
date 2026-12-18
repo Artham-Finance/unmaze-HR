@@ -1,0 +1,44 @@
+{
+  "name": "artham-hr-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Artham HR App for Urban Habitat Private Limited with ISO/IEC 27001:2022 ISMS controls built in",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --import tsx src/server.ts",
+    "dev": "node --disable-warning=ExperimentalWarning --import tsx --watch src/server.ts",
+    "seed": "node --disable-warning=ExperimentalWarning --import tsx src/seed.ts",
+    "reset": "node --disable-warning=ExperimentalWarning --import tsx src/seed.ts --reset",
+    "test": "node --disable-warning=ExperimentalWarning --import tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "totp": "node --disable-warning=ExperimentalWarning --import tsx scripts/totp.ts",
+    "verify-audit": "node --disable-warning=ExperimentalWarning --import tsx scripts/verify-audit.ts",
+    "apply:manual": "node --disable-warning=ExperimentalWarning --import tsx scripts/apply-manual-context.ts",
+    "import:employees": "node --disable-warning=ExperimentalWarning --import tsx scripts/import-employee-database.ts",
+    "docs:trace": "node --disable-warning=ExperimentalWarning --import tsx scripts/gen-traceability.ts",
+    "build:appraisal-format": "node --disable-warning=ExperimentalWarning --import tsx scripts/build-appraisal-format.ts",
+    "apply:appraisal-format": "node --disable-warning=ExperimentalWarning --import tsx scripts/apply-appraisal-format.ts",
+    "org:add-version": "node --disable-warning=ExperimentalWarning --import tsx scripts/add-org-version.ts",
+    "import:appraisal": "node --disable-warning=ExperimentalWarning --import tsx scripts/import-appraisal.ts",
+    "import:emails": "node --disable-warning=ExperimentalWarning --import tsx scripts/import-emails.ts",
+    "remove:employees": "node --disable-warning=ExperimentalWarning --import tsx scripts/remove-employees.ts",
+    "cancel:checklist": "node --disable-warning=ExperimentalWarning --import tsx scripts/cancel-checklist.ts"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^26.6.11",
+    "@types/qrcode": "^1.5.6",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
