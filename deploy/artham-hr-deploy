@@ -1,0 +1,40 @@
+#!/bin/bash
+# Deploys origin/main to /opt/artham-hr/app. Run by GitHub Actions via the "deploy" user's forced SSH command.
+# Rolls back to the previous commit if the app does not come back healthy.
+set -euo pipefail
+exec 9>/var/lock/artham-hr-deploy.lock
+flock -n 9 || { echo "Another deploy is running"; exit 1; }
+
+APP=/opt/artham-hr/app
+cd "$APP"
+as_app() { sudo -u hrapp -H "$@"; }
+
+healthy() {
+  for _ in $(seq 1 30); do
+    if [ "$(curl -fsS -m 3 http://127.0.0.1:3000/healthz 2>/dev/null)" = "ok" ]; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+PREV=$(as_app git rev-parse HEAD)
+as_app git fetch --quiet origin main
+as_app git reset --hard --quiet origin/main
+NEW=$(as_app git rev-parse HEAD)
+echo "Deploying ${PREV:0:7} -> ${NEW:0:7}"
+
+as_app npm ci --no-audit --no-fund --loglevel=error
+systemctl restart artham-hr
+
+if healthy; then
+  echo "Deploy OK: $(as_app git log -1 --format='%h %s')"
+  exit 0
+fi
+
+echo "Health check failed after deploy; rolling back to ${PREV:0:7}" >&2
+journalctl -u artham-hr -n 30 --no-pager >&2 || true
+as_app git reset --hard --quiet "$PREV"
+as_app npm ci --no-audit --no-fund --loglevel=error
+systemctl restart artham-hr
+healthy && echo "Rolled back to ${PREV:0:7}" >&2 || echo "ROLLBACK ALSO UNHEALTHY - check the server" >&2
+exit 1

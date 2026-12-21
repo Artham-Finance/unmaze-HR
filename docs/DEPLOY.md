@@ -88,3 +88,19 @@ Decision needed before go-live:
   The app also writes `data/backups/` before each bulk upload; those are on the same disk, so they are not a backup.
 - After each deploy: `npm test`, `npm run verify-audit`, check `/healthz` returns `ok`, sign in.
 - Update: `git pull && npm ci && sudo systemctl restart artham-hr`.
+
+## 8. CI/CD (production: `unmaze-hr-prod` on AWS Lightsail, https://unmaze-hr.artham.app)
+
+`.github/workflows/ci-cd.yml` runs typecheck and tests on every pull request and push to `main`. A push to `main`
+that passes then deploys to production:
+
+- GitHub Actions connects as the `deploy` user over SSH. Its key in `/home/deploy/.ssh/authorized_keys` is forced to
+  `sudo /usr/local/bin/artham-hr-deploy` with `restrict`, so it can do nothing else; sudo is allowed for that one
+  script only (`/etc/sudoers.d/artham-hr-deploy`).
+- The script (copy in `deploy/artham-hr-deploy`) resets the app to `origin/main`, runs `npm ci`, restarts
+  `artham-hr` and waits for `/healthz`. If the app does not come back it rolls back to the previous commit. Database
+  migrations are not rolled back.
+- GitHub settings: secrets `PROD_SSH_KEY` (deploy private key) and `PROD_SSH_KNOWN_HOSTS` (server host keys), and
+  variable `PROD_HOST` (`unmaze-hr.artham.app`). If the script on the server changes, copy it to
+  `/usr/local/bin/artham-hr-deploy` by hand: deploys do not update it.
+- Run a deploy by hand: Actions → CI/CD → Run workflow (on `main`).
