@@ -23,6 +23,8 @@ import { trainingBulkRouter } from './routes/trainingbulk.ts';
 import { orgVersionsRouter } from './routes/orgversions.ts';
 import { skillsRouter } from './routes/skills.ts';
 import { ismsRouter } from './routes/isms.ts';
+import { opsRouter } from './routes/ops.ts';
+import { opsClientsRouter } from './routes/opsclients.ts';
 import { ismsOpsRouter } from './routes/isms-ops.ts';
 
 export function buildApp() {
@@ -67,6 +69,8 @@ export function buildApp() {
   app.use(hropsRouter); // before trainingRouter: /training/feedback must win over /training/:id
   app.use(trainingRouter);
   app.use(skillsRouter);
+  app.use(opsClientsRouter);
+  app.use(opsRouter);
   app.use(ismsRouter);
   app.use(ismsOpsRouter);
 

@@ -37,8 +37,17 @@ export function notFound(req: Request, res: Response) {
 }
 
 /* ---------- layout ---------- */
-interface NavItem { href: string; label: string; perm?: string; group?: string }
+interface NavItem { href: string; label: string; perm?: string; group?: string; ops?: boolean }
 const NAV: NavItem[] = [
+  // Client operations (OPS) tab
+  { href: '/ops', label: 'Overview', perm: 'ops.view', ops: true },
+  { href: '/ops/weekly', label: 'Weekly meeting', perm: 'ops.view', ops: true },
+  { href: '/ops/clients', label: 'Client master', perm: 'ops.view', ops: true },
+  { href: '/clients', label: 'Clients & staffing', perm: 'clients.view', ops: true },
+  { href: '/ops/msme', label: 'MSME customer data', perm: 'ops.view', ops: true },
+  { href: '/ops/access', label: 'Access matrix', perm: 'ops.view', ops: true },
+  { href: '/ops/mfa', label: 'MFA status', perm: 'ops.view', ops: true },
+  // Human resources (HR) tab
   { href: '/', label: 'Dashboard' },
   { href: '/directory', label: 'Directory', perm: 'dir.view' },
   { href: '/org', label: 'Org chart', perm: 'org.view' },
@@ -50,7 +59,6 @@ const NAV: NavItem[] = [
   { href: '/policies', label: 'HR policies', perm: 'policy.view' },
   { href: '/training', label: 'Training', perm: 'training.self' },
   { href: '/skills', label: 'Skills', perm: 'skills.self' },
-  { href: '/clients', label: 'Clients & staffing', perm: 'clients.view' },
   { href: '/training/feedback', label: 'Training feedback', perm: 'training.manage' },
   { href: '/compliance', label: 'Employee file compliance', perm: 'hrops.manage', group: 'HR records' },
   { href: '/hr-records', label: 'HR record checklist', perm: 'hrops.manage', group: 'HR records' },
@@ -84,21 +92,25 @@ export function render(req: Request, title: string, content: unknown, o: { class
       run('UPDATE sessions SET flash = NULL WHERE id_hash = ?', req.sess.id_hash);
     }
   }
-  const items = u ? NAV.filter((n) => !n.perm || can(u, n.perm)) : [];
+  // two entry tabs: Human resources and Client operations, each with its own side menu
+  const inOps = req.path === '/ops' || req.path.startsWith('/ops/') || req.path === '/clients';
+  const items = u ? NAV.filter((n) => !!n.ops === inOps && (!n.perm || can(u, n.perm))) : [];
+  const tab = (href: string, label: string, on: boolean) => html`<a href="${href}" class="${on ? 'active' : ''}" ${on ? raw('aria-current="page"') : ''}>${label}</a>`;
   let lastGroup: string | undefined = undefined;
   const nav = items.map((n) => {
     const head = n.group && n.group !== lastGroup ? html`<div class="navgroup">${n.group}</div>` : '';
     lastGroup = n.group;
-    const active = n.href === '/' ? req.path === '/' : req.path === n.href || (n.href !== '/isms' && req.path.startsWith(n.href + '/')) || (n.href === '/isms' && req.path === '/isms');
+    const active = n.href === '/' || n.href === '/ops' ? req.path === n.href : req.path === n.href || (n.href !== '/isms' && req.path.startsWith(n.href + '/')) || (n.href === '/isms' && req.path === '/isms');
     return html`${head}<a href="${n.href}" class="${active ? 'active' : ''}">${n.label}</a>`;
   });
   const cls = o.classification ?? 'Internal';
   return '<!DOCTYPE html>' + html`<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} · Artham HR App</title><link rel="stylesheet" href="/static/app.css"><script src="/static/app.js" defer></script></head>
 <body>${u ? html`<header class="top"><div class="brand">Artham <span>HR App</span></div>
+<nav class="modtabs" aria-label="Sections">${tab('/', 'Human Resources (HR)', !inOps)}${can(u, 'ops.view') ? tab('/ops', 'Client Operations (OPS)', inOps) : ''}</nav>
 <div class="who">${classBadge(cls)} <a href="/account">${u.first_name} ${u.last_name}</a> <span class="badge role-${u.role}">${u.role === 'hr' ? 'HR' : u.role}</span>
 <form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="${req.sess?.csrf ?? ''}"><button class="linkbtn" type="submit">Sign out</button></form></div></header>
-<div class="shell"><nav class="side" aria-label="Main">${nav}</nav><main class="${o.wide ? 'wide' : ''}">${flashHtml}<h1>${title}</h1>${content}</main></div>`
+<div class="shell"><nav class="side" aria-label="Main"><button type="button" class="sidetoggle" data-side-toggle aria-expanded="true">« Hide menu</button>${nav}</nav><main class="${o.wide ? 'wide' : ''}">${flashHtml}<h1>${title}</h1>${content}</main></div>`
     : html`<main class="solo">${flashHtml}<h1>${title}</h1>${content}${req.user ? html`<form method="post" action="/logout"><input type="hidden" name="_csrf" value="${req.sess?.csrf ?? ''}"><button class="btn" type="submit">Cancel and sign out</button></form>` : ''}</main>`}
 <footer>Classification: ${cls} · Handle personal data per the Information Security Policy · Test data only in this demo</footer></body></html>`.s;
 }

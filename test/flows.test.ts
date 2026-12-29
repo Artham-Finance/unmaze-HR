@@ -886,18 +886,18 @@ describe('Onboarding: joining set-up group and per-employee input sheets', () =>
     assert.match((await hr.follow(await hr.post(url, { status: 'done', done_on: addDays(today(), 1), f_address: 'x@example.invalid' }))).text, /cannot be in the future/); assert.ok(!sheet(nc.id, 'email'), 'a future date saves nothing');
     assert.match((await hr.follow(await hr.post(url, { status: 'done', done_on: addDays(nc.join_date, -1), f_address: 'x@example.invalid' }))).text, /before the employee&#39;s joining date/); assert.ok(!sheet(nc.id, 'email'));
     assert.match((await hr.follow(await hr.post(url, { status: 'done', done_on: 'not-a-date' }))).text, /valid date/);
-    await hr.post(url, { status: 'done', done_on: nc.join_date, f_address: 'person@example.invalid', f_mfa: '1', f_remarks: 'REMARKSET' });
-    let s = sheet(nc.id, 'email'); assert.equal(s.status, 'done'); assert.equal(s.done_on, nc.join_date, 'HR can back-date to the joining date'); assert.equal(JSON.parse(s.data).address, 'person@example.invalid');
-    const list = (await hr.get('/onboarding/sheets/email')).text; assert.match(list, /person@example\.invalid/);
-    const before = actions('setup.sheet_saved').length; await hr.post(url, { status: 'done', done_on: nc.join_date, f_address: 'person@example.invalid', f_mfa: '1', f_remarks: 'REMARKSET' }); assert.equal(actions('setup.sheet_saved').length, before, 'no change, no entry');
-    await hr.post(url, { status: 'pending', f_address: 'person@example.invalid', f_mfa: '1', f_remarks: 'REMARKSET' }); s = sheet(nc.id, 'email'); assert.equal(s.status, 'pending'); assert.equal(s.done_on, null, 'the date is cleared when it is no longer done');
+    await hr.post(url, { status: 'done', done_on: nc.join_date, f_address: nc.email, f_mfa: 'Yes', f_remarks: 'REMARKSET' });
+    let s = sheet(nc.id, 'email'); assert.equal(s.status, 'done'); assert.equal(s.done_on, nc.join_date, 'HR can back-date to the joining date'); assert.equal(JSON.parse(s.data).address, nc.email);
+    const list = (await hr.get('/onboarding/sheets/email')).text; assert.ok(list.includes(nc.email));
+    const before = actions('setup.sheet_saved').length; await hr.post(url, { status: 'done', done_on: nc.join_date, f_address: nc.email, f_mfa: 'Yes', f_remarks: 'REMARKSET' }); assert.equal(actions('setup.sheet_saved').length, before, 'no change, no entry');
+    await hr.post(url, { status: 'pending', f_address: nc.email, f_mfa: 'Yes', f_remarks: 'REMARKSET' }); s = sheet(nc.id, 'email'); assert.equal(s.status, 'pending'); assert.equal(s.done_on, null, 'the date is cleared when it is no longer done');
     await hr.post(url, { status: 'not_applicable', f_remarks: 'REMARKSET' }); assert.equal(sheet(nc.id, 'email').status, 'not_applicable'); await hr.post(url, { status: 'bogus', f_remarks: 'REMARKSET', f_address: '' }); assert.equal(sheet(nc.id, 'email').status, 'not_applicable', 'an unknown status is ignored');
     const evs = actions('setup.sheet_saved').map((a) => JSON.parse(a.detail)); const first = evs.find((e: any) => e.status?.new === 'done'); assert.ok(first, 'status change recorded'); assert.deepEqual(first.status, { old: 'not_recorded', new: 'done' }); assert.deepEqual(first.done_on, { old: null, new: nc.join_date });
     const reopen = evs.find((e: any) => e.status?.old === 'done' && e.status?.new === 'pending'); assert.deepEqual(reopen.done_on, { old: nc.join_date, new: null });
-    const log = JSON.stringify(actions('setup.sheet_saved')); assert.match(log, /fields_changed/); assert.ok(!log.includes('example.invalid') && !log.includes('REMARKSET'), 'field values are not in the audit log');
+    const log = JSON.stringify(actions('setup.sheet_saved')); assert.match(log, /fields_changed/); assert.ok(!log.includes(nc.email) && !log.includes('REMARKSET'), 'field values are not in the audit log');
     // the other four items work the same, independently
     for (const k of ['unmaze', 'basecamp', 'dropbox', 'system']) { const r = await hr.get(`/onboarding/sheets/${k}/${nc.id}`); assert.equal(r.status, 200, k); }
-    await hr.post(`/onboarding/sheets/basecamp/${nc.id}`, { status: 'done', f_level: 'Not a real option', f_account: 'a@example.invalid' }); assert.equal(JSON.parse(sheet(nc.id, 'basecamp').data).level, '', 'an invalid option is dropped'); assert.equal(sheet(nc.id, 'dropbox'), undefined);
+    await hr.post(`/onboarding/sheets/basecamp/${nc.id}`, { status: 'done', f_projects: 'Not a real client', f_account: 'a@example.invalid' }); assert.equal(JSON.parse(sheet(nc.id, 'basecamp').data).projects, '', 'a client that is not in the client master is dropped'); assert.equal(sheet(nc.id, 'dropbox'), undefined);
   });
   it('who can see and edit: employee, manager and assignee view, only HR edits, colleagues refused', async () => {
     const own = await login('rohan.mehta'); const mgr = await login('anand.krishnan'); const peer = await login('sneha.pillai'); const rid = id('rohan.mehta'); const url = `/onboarding/sheets/dropbox/${rid}`;
@@ -944,7 +944,7 @@ describe('Onboarding: joining set-up group and per-employee input sheets', () =>
     // the sheet's own details survive a task change
     // sheet -> task (offered, HR confirms)
     const url = `/onboarding/sheets/system/${rid}`; const st = tid('System (company / BYOD)');
-    await hr.post(url, { status: 'done', done_on: addDays(today(), -1), f_ownership: 'Company laptop', f_device: 'Laptop X' });
+    await hr.post(url, { status: 'done', done_on: addDays(today(), -1), f_remarks: 'Laptop X' });
     assert.equal((get('SELECT status FROM checklist_tasks WHERE id = ?', st) as any).status, 'pending', 'saving the sheet never changes the task by itself');
     const pg = await hr.get(url); assert.match(pg.text, /does not match this sheet/); assert.match(pg.text, /Make the task match this sheet/);
     assert.ok(!(await mgr.get(url)).text.includes('Make the task match'), 'a manager gets no offer'); assert.ok(!(await own.get(url)).text.includes('Make the task match'));
@@ -952,9 +952,9 @@ describe('Onboarding: joining set-up group and per-employee input sheets', () =>
     assert.match((await hr.follow(await hr.post(`${url}/match-task`, { done_on: addDays(today(), 1) }))).text, /future/); assert.equal((get('SELECT status FROM checklist_tasks WHERE id = ?', st) as any).status, 'pending');
     await hr.post(`${url}/match-task`, { done_on: addDays(today(), -1) }); const done = get<any>('SELECT * FROM checklist_tasks WHERE id = ?', st); assert.equal(done.status, 'done'); assert.equal(done.done_on, addDays(today(), -1)); assert.ok(!(await hr.get(url)).text.includes('Make the task match'), 'nothing left to match');
     assert.ok(actions('setup.task_matched').length >= 1);
-    await hr.post(url, { status: 'pending', f_ownership: 'Company laptop', f_device: 'Laptop X' }); assert.match((await hr.get(url)).text, /does not match this sheet/); await hr.post(`${url}/match-task`, {}); assert.equal((get('SELECT status, done_on FROM checklist_tasks WHERE id = ?', st) as any).status, 'pending');
-    await hr.post(url, { status: 'not_applicable', f_ownership: 'Company laptop', f_device: 'Laptop X' }); await hr.post(`${url}/match-task`, {}); assert.equal((get('SELECT status FROM checklist_tasks WHERE id = ?', st) as any).status, 'skipped');
-    assert.equal(JSON.parse(sheet(rid, 'system').data).device, 'Laptop X', 'details are untouched by task changes');
+    await hr.post(url, { status: 'pending', f_remarks: 'Laptop X' }); assert.match((await hr.get(url)).text, /does not match this sheet/); await hr.post(`${url}/match-task`, {}); assert.equal((get('SELECT status, done_on FROM checklist_tasks WHERE id = ?', st) as any).status, 'pending');
+    await hr.post(url, { status: 'not_applicable', f_remarks: 'Laptop X' }); await hr.post(`${url}/match-task`, {}); assert.equal((get('SELECT status FROM checklist_tasks WHERE id = ?', st) as any).status, 'skipped');
+    assert.equal(JSON.parse(sheet(rid, 'system').data).remarks, 'Laptop X', 'details are untouched by task changes');
   });
   it('moves the old per-task sheets onto the per-employee structure with a backup, without touching checklists, and is safe to repeat', async () => {
     const { migrateSetupSheets } = await import('../src/setupmigrate.ts'); const rid = id('rohan.mehta'); const bt = tid('Basecamp access'); const dt = tid('Dropbox access');
@@ -973,8 +973,37 @@ describe('Onboarding: joining set-up group and per-employee input sheets', () =>
     run('DELETE FROM setup_sheets WHERE task_id IN (?, ?)', bt, dt);
   });
   it('the personal-data export includes the set-up sheets', async () => {
-    const hr = await login('priya.raman'); const rid = id('rohan.mehta'); await hr.post(`/onboarding/sheets/email/${rid}`, { status: 'done', done_on: addDays(today(), -1), f_address: 'rohan@example.invalid' });
-    const ex = JSON.parse((await hr.get(`/directory/${rid}/export`)).text); const em = ex.joining_setup_sheets.find((x: any) => x.item === 'email'); assert.equal(em.status, 'done'); assert.equal(em.date_access_given, addDays(today(), -1)); assert.equal(em.details.address, 'rohan@example.invalid');
+    const hr = await login('priya.raman'); const rid = id('rohan.mehta'); await hr.post(`/onboarding/sheets/email/${rid}`, { status: 'done', done_on: addDays(today(), -1), f_address: 'rohan.mehta@urbanhabitat.test' });
+    const ex = JSON.parse((await hr.get(`/directory/${rid}/export`)).text); const em = ex.joining_setup_sheets.find((x: any) => x.item === 'email'); assert.equal(em.status, 'done'); assert.equal(em.date_access_given, addDays(today(), -1)); assert.equal(em.details.address, 'rohan.mehta@urbanhabitat.test');
+  });
+});
+
+describe('Joining set-up fields and the printed BGV report', () => {
+  const sheet = (e: number, k: string) => get<any>('SELECT * FROM employee_setup WHERE employee_id = ? AND item = ?', e, k);
+  const person = async (email: string) => { const { createEmployee } = await import('../src/lib.ts'); const made = createEmployee({ first_name: 'Report', last_name: email.split('.')[0], email, designation: 'Consultant', department: 'Test', location: 'Chennai', employment_type: 'Full-time', join_date: addDays(today(), -30), manager_id: null, role: 'employee' } as any, { id: null, label: 'test' } as any); return get<any>('SELECT * FROM employees WHERE id = ?', made.id)!; };
+  it('request date, level, clients from the client master and the pre-filled work email', async () => {
+    const hr = await login('priya.raman'); const e = await person('fields.check@urbanhabitat.test'); const url = `/onboarding/sheets/unmaze/${e.id}`;
+    run("INSERT OR IGNORE INTO clients (name, status) VALUES ('Acme Sheet Client', 'Existing'), ('Beta Sheet Client', 'New'), ('Gone Sheet Client', 'Exit')");
+    const pg = (await hr.get(url)).text; assert.ok(pg.includes(`value="${e.email}"`), 'the account starts as the work email'); assert.ok(pg.includes('Acme Sheet Client') && !pg.includes('Gone Sheet Client'), 'exited clients are not offered'); assert.match(pg, /Email request date/); assert.match(pg, /Level 6/); assert.match(pg, /Employee code/); assert.match(pg, /BGV status/);
+    await hr.post(url, { status: '', f_account: e.email }); assert.equal(sheet(e.id, 'unmaze'), undefined, 'saving an untouched sheet records nothing');
+    assert.match((await hr.follow(await hr.post(url, { status: 'pending', f_request_date: addDays(today(), 2) }))).text, /not in the future/); assert.equal(sheet(e.id, 'unmaze'), undefined);
+    await hr.post(url, { status: 'pending', f_request_date: addDays(today(), -3), f_account: e.email, f_role: 'Level 3', f_scope: ['Acme Sheet Client', 'Beta Sheet Client', 'Gone Sheet Client'] });
+    const d = JSON.parse(sheet(e.id, 'unmaze').data); assert.deepEqual([d.request_date, d.role, d.scope], [addDays(today(), -3), 'Level 3', 'Acme Sheet Client; Beta Sheet Client']);
+    await hr.post(`/onboarding/sheets/dropbox/${e.id}`, { status: 'pending', f_permission: 'Restricted', f_folders: 'Acme Sheet Client' }); assert.equal(JSON.parse(sheet(e.id, 'dropbox').data).folders, 'Acme Sheet Client');
+    assert.match((await hr.get(`/onboarding/sheets/system/${e.id}`)).text, /Configuration date/);
+  });
+  it('the report prints the template sections for HR only, without ID numbers, address or phone', async () => {
+    const hr = await login('priya.raman'); const e = await person('printed.report@urbanhabitat.test'); const url = `/bgv/${e.id}/report`;
+    assert.equal((await hr.get(url)).loc, `/bgv/${e.id}`, 'nothing to print before the form is filled'); assert.ok(!(await hr.get(`/bgv/${e.id}`)).text.includes(url), 'no print icon yet');
+    await hr.post(`/bgv/${e.id}/save`, { act: 'hr', id_type: 'Aadhaar', id_last4: '9911', address: 'ADDRMARK Street', addr_proof_type: 'Passport', emp_employer_1: 'Prior Co', emp_duration_1: '2 years', emp_designation_1: 'Assistant', edu_degree_1: 'B.Com', edu_institution_1: 'Some University', edu_year_1: '2011', ref_name_1: 'Ref Person', ref_phone_1: '9876543210', ref_rel_1: 'Partner' });
+    assert.ok((await hr.get(`/bgv/${e.id}`)).text.includes(url), 'the print icon is on the BGV sheet');
+    let r = await hr.get(url); assert.equal(r.status, 200); assert.match(r.text, /Draft: verification not yet completed/);
+    await hr.post(`/bgv/${e.id}/review`, { position: 'Consultant', verification_date: today(), rv_identity_status: 'verified', rv_address_status: 'not_verified', rv_emp_status_1: 'verified', rv_edu_status_1: 'verified', rv_reference_status: 'verified', rv_ref_feedback_1: 'Good to work with', recommendation: 'cleared' });
+    r = await hr.get(url); for (const re of [/Background Verification Report/, /Candidate Details/, /Verification Summary/, /Employment History/, /Education Verification/, /Reference Feedback/, /Final Recommendation/, /Prior Co/, /Some University/, /Ref Person – Partner/, /Good to work with/, /☒ Verified/, /☒ Not Verified/, /☒ Cleared for Onboarding/, /☐ Not Recommended/, /Verified By:/, /Confidential \| For Internal Use Only/]) assert.match(r.text, re);
+    for (const secret of ['9911', 'ADDRMARK', '9876543210']) assert.ok(!r.text.includes(secret), secret);
+    assert.ok(actions('bgv.report_opened').length >= 2);
+    const other = await login('anand.krishnan'); assert.equal((await other.get(url)).status, 403);
+    await hr.post(`/bgv/${e.id}/complete`, {}); r = await hr.get(url); assert.ok(!r.text.includes('Draft:'), 'a completed report is not a draft'); assert.match(r.text, /Verified By:<\/b> Priya Raman/);
   });
 });
 
@@ -995,18 +1024,18 @@ describe('Joining set-up: bulk Excel download and upload', () => {
   it('download: HR only, one row per current employee, pre-filled, with drop-downs, live-formula summary and an About sheet; no BGV content', async () => {
     const hr = await login('priya.raman'); const mgr = await login('anand.krishnan'); const emp = await login('rohan.mehta');
     for (const c of [mgr, emp]) { assert.equal((await dl(c, '/onboarding/setup.xlsx')).status, 403); assert.equal((await c.get('/onboarding/setup/import')).status, 403); }
-    const target = E('lakshmi.venkat'); await hr.post(`/onboarding/sheets/email/${target.id}`, { status: 'done', done_on: target.join_date, f_address: 'lak@example.invalid', f_mfa: '1' });
-    await hr.post(`/onboarding/sheets/basecamp/${target.id}`, { status: 'pending', f_level: 'Read only', f_account: '=cmd|"/c calc"!A1' });
+    const target = E('lakshmi.venkat'); await hr.post(`/onboarding/sheets/email/${target.id}`, { status: 'done', done_on: target.join_date, f_address: target.email, f_mfa: 'Yes' });
+    await hr.post(`/onboarding/sheets/basecamp/${target.id}`, { status: 'pending', f_account: '=cmd|"/c calc"!A1' });
     const r = await dl(hr, '/onboarding/setup.xlsx'); assert.equal(r.status, 200); assert.match(r.type, /spreadsheetml/); assert.match(r.disp, /joining-setup-all-/);
-    const wb = await load(r.buf); assert.deepEqual(wb.worksheets.map((w) => w.name), ['Set-up', 'Summary', 'About']); const ws = wb.getWorksheet('Set-up')!;
+    const wb = await load(r.buf); assert.deepEqual(wb.worksheets.map((w) => w.name), ['Set-up', 'Lists', 'Summary', 'About']); const ws = wb.getWorksheet('Set-up')!;
     const heads: string[] = []; ws.getRow(1).eachCell((c: any) => heads.push(String(c.value)));
-    for (const h of ['Employee code', 'Name (reference)', 'Joining date (reference)', 'BGV status (reference only)', 'Email access – Status', 'Email access – Date access given', 'Email access – Email address created', 'Email access – Two-step verification switched on', 'Unmaze app access – Role / access level', 'Basecamp access – Access level', 'Dropbox access – Permission', 'System access – Disk encryption on']) assert.ok(heads.includes(h), h);
+    for (const h of ['Employee code', 'Name (reference)', 'Joining date (reference)', 'BGV status (reference only)', 'Email access – Status', 'Email access – Date access given', 'Email access – Email address created', 'Email access – Two-step verification switched on', 'Unmaze app access – Role / access level', 'Unmaze app access – Email request date', 'Basecamp access – Projects / teams added to', 'Dropbox access – Permission', 'System access – Configuration date']) assert.ok(heads.includes(h), h);
     assert.ok(!heads.some((h) => /^BGV –/.test(h)) && heads.filter((h) => /bgv/i.test(h)).length === 1, 'only a BGV status for reference');
     const staff = all<any>("SELECT code FROM employees WHERE status != 'left' AND is_active = 1"); assert.equal(ws.rowCount - 1, staff.length); for (const s of staff) rowOf(ws, s.code);
     const rr = rowOf(ws, target.code); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Status')).value, 'Done'); const dcell = ws.getCell(rr, colOf(ws, 'Email access – Date access given')); assert.ok(dcell.value instanceof Date && dcell.value.toISOString().slice(0, 10) === target.join_date); assert.match(String(dcell.numFmt), /dd-mmm-yyyy/);
-    assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Email address created')).value, 'lak@example.invalid'); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Two-step verification switched on')).value, 'Yes');
+    assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Email address created')).value, target.email); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Two-step verification switched on')).value, 'Yes');
     assert.equal(ws.getCell(rr, colOf(ws, 'Basecamp access – Account (email) invited')).value, "'=cmd|\"/c calc\"!A1", 'a leading = is neutralised');
-    assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Status')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Basecamp access – Access level')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Two-step verification switched on')).dataValidation.type, 'list');
+    assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Status')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Basecamp access – Projects / teams added to')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Unmaze app access – Role / access level')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Two-step verification switched on')).dataValidation.type, 'list');
     assert.equal(ws.views[0].state, 'frozen'); assert.equal(ws.views[0].ySplit, 1);
     const sm = wb.getWorksheet('Summary')!; const f = sm.getCell(2, 2).value as any; assert.match(f.formula, /^COUNTIF\('Set-up'!/); assert.equal(typeof (sm.getCell(sm.rowCount - 2, 2).value as any).formula, 'string', 'totals are formulas'); assert.match(JSON.stringify(sm.getRow(sm.rowCount).values), /COUNTA/);
     assert.match(String(wb.getWorksheet('About')!.getCell(1, 2).value), /Confidential/);
@@ -1032,14 +1061,15 @@ describe('Joining set-up: bulk Excel download and upload', () => {
     c(F, 'Email access – Remarks').value = 'x'.repeat(500);                          // over length
     c(F, 'Email access – Email address created').value = 'password: Hunter22';       // looks like a password
     c(G, 'Unmaze app access – Account / user name').value = '482913';                // looks like a one-time code
-    c(H, 'Basecamp access – Access level').value = 'Superuser';                      // not an option
-    c(H, 'System access – Disk encryption on').value = 'Maybe';                      // not yes/no
+    c(H, 'Unmaze app access – Role / access level').value = 'Superuser';              // not an option
+    c(H, 'Basecamp access – Projects / teams added to').value = 'No Such Client';     // not in the client master
+    c(H, 'Email access – Two-step verification switched on').value = 'Maybe';         // not yes/no
     c(H, 'Email access – Date access given').value = 'yesterday';                    // wrong format
     c(H, 'Dropbox access – Status').value = { formula: '1+1' } as any;               // formula cell
     const L = ws.addRow([]); L.getCell(1).value = A.code; L.getCell(colOf(ws, 'Email access – Status')).value = 'Pending';   // duplicate row
     ws.addRow(['ZZ-NOPE-999']);                                                      // unknown code
     const t = await preview(hr, wb);
-    for (const re of [/is not a status/, /is in the future/, /is before the joining date/, /Done needs a date/, /the limit is 400/, /looks like a password or a one-time code/, /is not one of Full access/, /is not Yes or No/, /is not a valid date/, /contains a formula/, /Duplicate of row \d+/, /Unknown employee code/]) assert.match(t, re);
+    for (const re of [/is not a status/, /is in the future/, /is before the joining date/, /Done needs a date/, /the limit is 400/, /looks like a password or a one-time code/, /is not one of Level 1/, /is not one of Yes, No/, /is not in the client master/, /is not a valid date/, /contains a formula/, /Duplicate of row \d+/, /Unknown employee code/]) assert.match(t, re);
     assert.ok(t.includes('Email access (item skipped for') && t.includes('Row'), 'skips name the row, the code and the cell'); assert.ok(!t.includes('Hunter22') && !t.includes('482913'), 'refused secrets are not echoed back');
     assert.match(t, /Done without a date: not accepted/); assert.match(t, /<b>0<\/b> sheet\(s\) to change/);
     // option: Done with no date is accepted and recorded as not recorded
@@ -1051,14 +1081,15 @@ describe('Joining set-up: bulk Excel download and upload', () => {
     for (const [e, v] of [[eA, new Date(`${ok(eA)}T00:00:00Z`)], [eB, dmy(ok(eB))], [eC, ok(eC)], [eD, Math.round((Date.parse(`${ok(eD)}T00:00:00Z`) - Date.UTC(1899, 11, 30)) / 86400000)]] as Array<[any, any]>) { c3(e, 'Basecamp access – Status').value = 'Done'; c3(e, 'Basecamp access – Date access given').value = v; }
     const t3 = await preview(w3.hr, w3.wb); assert.match(t3, /<b>4<\/b> sheet\(s\) to change/); assert.ok(!t3.includes('is not a valid date'));
     // blank cells change nothing: a row with only one cell filled leaves the person\'s other values alone
-    const keep = E('lakshmi.venkat'); const w4 = await fresh(); w4.ws.getCell(rowOf(w4.ws, keep.code), colOf(w4.ws, 'Email access – Remarks')).value = 'Added remark'; const t4 = await preview(w4.hr, w4.wb); assert.match(t4, /<b>1<\/b> sheet\(s\) to change/); assert.match(t4, /Remarks: — → Added remark/); assert.ok(!t4.includes('lak@example.invalid →'), 'the address is not touched');
+    const keep = E('lakshmi.venkat'); const w4 = await fresh(); w4.ws.getCell(rowOf(w4.ws, keep.code), colOf(w4.ws, 'Email access – Remarks')).value = 'Added remark'; const t4 = await preview(w4.hr, w4.wb); assert.match(t4, /<b>1<\/b> sheet\(s\) to change/); assert.match(t4, /Remarks: — → Added remark/); assert.ok(!t4.includes(`${keep.email} →`), 'the address is not touched');
     const w5 = await fresh(); w5.ws.getCell(rowOf(w5.ws, keep.code), colOf(w5.ws, 'Email access – Status')).value = 'Not recorded'; assert.match(await preview(w5.hr, w5.wb), /cannot be set back to Not recorded/);
   });
 
   it('confirm saves in one transaction after a backup, with audit entries holding counts and statuses only; a failed save changes nothing', async () => {
     const { hr, wb, ws } = await fresh(); const A = E('arjun.das'), B = E('meera.iyer'); const setC = (e: any, h: string, v: any) => { ws.getCell(rowOf(ws, e.code), colOf(ws, h)).value = v; };
+    run("INSERT OR IGNORE INTO clients (name, status) VALUES ('FOLDERMARK', 'Existing')");
     const day = (e: any) => (e.join_date > addDays(today(), -4) ? e.join_date : addDays(today(), -4));
-    setC(A, 'Dropbox access – Status', 'Done'); setC(A, 'Dropbox access – Date access given', dmy(day(A))); setC(A, 'Dropbox access – Folders shared', 'FOLDERMARK'); setC(A, 'Dropbox access – Permission', 'Can edit');
+    setC(A, 'Dropbox access – Status', 'Done'); setC(A, 'Dropbox access – Date access given', dmy(day(A))); setC(A, 'Dropbox access – Folders shared', 'FOLDERMARK'); setC(A, 'Dropbox access – Permission', 'Admin');
     setC(B, 'Dropbox access – Status', 'Pending'); setC(B, 'Dropbox access – Account (email) invited', 'sn@example.invalid');
     const t = await preview(hr, wb); assert.match(t, /<b>2<\/b> sheet\(s\) to change/); const token = /name="token" value="([^"]+)"/.exec(t)![1]; assert.equal(S_(A.id, 'dropbox'), undefined, 'the preview saved nothing');
     // a failed save (a database error part-way) rolls everything back
@@ -1072,7 +1103,7 @@ describe('Joining set-up: bulk Excel download and upload', () => {
     assert.ok(fs.readdirSync(path.join(tmp, 'backups')).filter((f) => f.includes('setup-upload')).length > backupsBefore, 'a backup file exists');
     const a = S_(A.id, 'dropbox'); assert.deepEqual([a.status, a.done_on], ['done', day(A)]); assert.equal(JSON.parse(a.data).folders, 'FOLDERMARK'); assert.equal(S_(B.id, 'dropbox').status, 'pending');
     const imp = JSON.parse(actions('setup.bulk_imported').at(-1)!.detail); assert.equal(imp.sheets_changed, 2); assert.equal(imp.people_changed, 2); assert.ok('rows_read' in imp && 'unchanged' in imp && 'backup' in imp);
-    const per = actions('setup.sheet_saved').map((x) => JSON.parse(x.detail)).filter((e: any) => e.source === 'excel_upload'); assert.equal(per.length, 2); const pa = per.find((e: any) => e.status?.new === 'done'); assert.deepEqual(pa.status, { old: 'not_recorded', new: 'done' }); assert.deepEqual(pa.done_on, { old: null, new: day(A) }); assert.deepEqual(pa.fields_changed.sort(), ['folders', 'permission']);
+    const per = actions('setup.sheet_saved').map((x) => JSON.parse(x.detail)).filter((e: any) => e.source === 'excel_upload'); assert.equal(per.length, 2); const pa = per.find((e: any) => e.status?.new === 'done'); assert.deepEqual(pa.status, { old: 'not_recorded', new: 'done' }); assert.deepEqual(pa.done_on, { old: null, new: day(A) }); assert.deepEqual(pa.fields_changed.sort(), ['account', 'folders', 'permission'], 'the pre-filled account is saved along with the changes');
     const log = JSON.stringify(all('SELECT detail FROM audit_log WHERE action LIKE \'setup.%\'')); assert.ok(!log.includes('FOLDERMARK') && !log.includes('sn@example.invalid') && !log.includes('example.invalid'), 'no detail values in the audit log');
     assert.ok(verifyAuditChain().ok);
     // a second identical upload finds nothing to change
@@ -1110,7 +1141,7 @@ describe('Joining set-up: bulk Excel download and upload', () => {
   it('refuses a password or one-time code on the sheet page too', async () => {
     const hr = await login('priya.raman'); const e = E('tara.menon'); const url = `/onboarding/sheets/email/${e.id}`;
     assert.match((await hr.follow(await hr.post(url, { status: 'pending', f_remarks: 'otp: 123456' }))).text, /looks like a password or a one-time code/); assert.equal(S_(e.id, 'email'), undefined);
-    assert.match((await hr.follow(await hr.post(url, { status: 'pending', f_address: '654321' }))).text, /looks like a password/); assert.equal(S_(e.id, 'email'), undefined);
+    assert.match((await hr.follow(await hr.post(url, { status: 'pending', f_remarks: '654321' }))).text, /looks like a password/); assert.equal(S_(e.id, 'email'), undefined);
   });
 });
 
@@ -1242,6 +1273,155 @@ describe('Training: bulk Excel download and upload', () => {
     const sk = get<any>('SELECT COUNT(*) n FROM employee_skills')!.n; assert.ok(typeof sk === 'number'); const before = JSON.stringify(all('SELECT * FROM employee_skills ORDER BY rowid')); const w3 = await fresh(); addS(w3.s, mk('SK-1', { Title: 'Skills untouched', Category: 'Technical' })); addA(w3.a, { 'Training reference': 'SK-1', 'Employee code': R.code, Attendance: 'attended', Completion: 'completed', 'Score (0-100)': 99 });
     await w3.hr.follow(await w3.hr.post('/training/import/apply', { token: token(await preview(w3.hr, w3.wb)) })); assert.equal(JSON.stringify(all('SELECT * FROM employee_skills ORDER BY rowid')), before, 'skill levels are never changed by a training upload');
     const mine = (await (await login('rohan.mehta')).get('/training')).text; assert.match(mine, /Skills untouched/);
+  });
+});
+
+describe('Client operations (OPS) tab', () => {
+  const workbook = () => {
+    const name = (email: string) => { const e = get('SELECT first_name, last_name FROM employees WHERE id = ?', id(email))!; return `${e.first_name} ${e.last_name}`; };
+    const wb = new ExcelJS.Workbook();
+    const add = (title: string, rows: unknown[][]) => { const ws = wb.addWorksheet(title); rows.forEach((r) => ws.addRow(r)); return ws; };
+    add('Weekly meeting matrix', [['Type', 'Clients'], ['PIC', 'PIC'], ['Besic Inputs', 'Invoice shared Date'], ['Besic Inputs', 'Fee collection - Pending'], ['Compliance', 'TDS Returns'], ['Compliance', 'Q1']]);
+    wb.getWorksheet('Weekly meeting matrix')!.addRow(['Support', 'Support']);
+    add('Client Master', [['Sl. No.', 'Client', 'Team', 'Status', 'DOE', 'Engagement documents', ''], ['', '', '', '', '', 'Signed EL', ''],
+      [1, 'Acme Test', 'Venus', 'Exisiting', '', 'Pending from Client', 'Return the laptop'], [2, 'Gone Test', 'Falcon', 'Exit', new Date('2026-06-30T00:00:00Z'), 'Available', '']]);
+    add('MSME Customer Data', [['', 'Customer_Name', 'MSME (Yes / No)', 'Type of Enterprise', 'MSME Regdn Details', 'Certificate copy availability'], ['', 'Acme Test Private Limited', 'MSME', 'Micro', 'UDYAM-XX-00-0000001', 'No']]);
+    add('MFA', [['', 'Multi-Factor Authorization'], ['Sl', 'Name', 'Basecamp'], [1, name('rohan.mehta'), 'Enabled'], [2, 'Nobody Known', 'Pending']]);
+    add('Access level client wise- Unmaz', [['Sl no', 'Client', 'URL', 'Team', 'Roh'], [1, 'Acme Test', 'https://acme.example.test/', 'Venus', 'Level 5'], [2, 'Gone Test', 'https://acme.example.test/', 'Falcon', 'Level 4']]);
+    add('Access level client wise- Basec', [['Sl no', 'Client', 'Team', 'Roh'], [1, 'Acme Test', 'Venus', 'Y'], [2, 'Internal project', 'everyone', 'N']]);
+    add('Access level client wise- Dropb', [['Sl no', 'Client', 'Team', 'Roh'], [1, 'Acme Test', 'Venus', 'N']]);
+    return wb;
+  };
+  const clientId = (n: string) => get<{ id: number }>('SELECT id FROM clients WHERE name = ?', n)!.id;
+  let result: any;
+
+  before(async () => {
+    const { importOps } = await import('../src/opsimport.ts');
+    result = importOps(workbook(), { people: { Roh: (() => { const e = get('SELECT first_name, last_name FROM employees WHERE id = ?', id('rohan.mehta'))!; return `${e.first_name} ${e.last_name}`; })() } });
+  });
+
+  it('loads every sheet, links people and clients, and can be run again', async () => {
+    assert.deepEqual([result.weeklyMetrics, result.clients, result.msme, result.mfaPeople, result.accessRows], [6, 2, 1, 2, 5]);
+    assert.deepEqual(result.unmatchedPeople, ['Nobody Known']);
+    assert.deepEqual(result.unlinkedRows, ['Internal project']);
+    assert.equal(result.urlsShared.length, 1);
+    assert.equal(get('SELECT url FROM clients WHERE id = ?', clientId('Gone Test'))!.url, null, 'a site address already used by another client is not copied');
+    assert.equal(get('SELECT status FROM clients WHERE id = ?', clientId('Gone Test'))!.status, 'Exit');
+    assert.equal(get('SELECT doe FROM ops_client WHERE client_id = ?', clientId('Gone Test'))!.doe, '2026-06-30');
+    assert.equal(get('SELECT access_level FROM client_staff WHERE client_id = ? AND employee_id = ?', clientId('Acme Test'), id('rohan.mehta'))!.access_level, 5);
+    assert.ok(get("SELECT 1 FROM ops_fields WHERE label = 'TDS Returns: Q1'"));
+    const { importOps } = await import('../src/opsimport.ts');
+    const before = get('SELECT COUNT(*) n FROM ops_access_cell')!.n;
+    assert.equal(importOps(workbook()).clientsAdded, 0);
+    assert.equal(get('SELECT COUNT(*) n FROM ops_access_cell')!.n, before);
+  });
+
+  it('shows HR and OPS as two tabs, and keeps OPS to managers and HR', async () => {
+    const emp = await login('rohan.mehta');
+    assert.doesNotMatch((await emp.get('/')).text, /Client Operations \(OPS\)/);
+    for (const p of ['/ops', '/ops/clients', '/ops/weekly', '/ops/msme', '/ops/access', '/ops/mfa']) assert.equal((await emp.get(p)).status, 403, p);
+    assert.equal((await emp.post('/ops/clients', { name: 'Sneaky', status: 'New' })).status, 403);
+    const hr = await login('priya.raman');
+    const home = (await hr.get('/')).text;
+    assert.match(home, /data-side-toggle aria-expanded="true"/);
+    assert.match(home, /Human Resources \(HR\)/); assert.match(home, /href="\/ops"[^>]*>Client Operations \(OPS\)/);
+    assert.doesNotMatch(home, /href="\/ops\/weekly"/);
+    const ops = (await hr.get('/ops')).text;
+    assert.match(ops, /href="\/ops\/weekly"/); assert.match(ops, /href="\/clients"/); assert.doesNotMatch(ops, /href="\/leave"/);
+    assert.match(ops, /Client has exited/);
+    for (const [p, rx] of [['/ops/clients', /Partner in charge[\s\S]*Acme Test/], ['/ops/msme', /UDYAM-XX-00-0000001/], ['/ops/access', /Level 5/], ['/ops/access?system=basecamp', /Internal project/], ['/ops/mfa', /Nobody Known/], ['/ops/weekly?team=Venus', /Invoice shared Date/]] as const) {
+      const r = await hr.get(p); assert.equal(r.status, 200, p); assert.match(r.text, rx, p);
+    }
+    assert.equal((await (await login('anand.krishnan')).get('/ops')).status, 200);
+  });
+
+  it('shows the weekly meeting one client at a time, in tabs, with PIC and Support kept from week to week', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test');
+    const key = (label: string) => get<{ key: string }>("SELECT key FROM ops_fields WHERE kind = 'weekly' AND label = ?", label)!.key;
+    const page = (await hr.get(`/ops/weekly/${acme}`)).text;
+    for (const t of ['Basic inputs', 'Compliance', 'Deliverables', 'Others', 'Client feedback']) assert.match(page, new RegExp(t));
+    assert.match(page, /class="card clientlist"[\s\S]*data-filter-list[\s\S]*aria-current="true"[^>]*><span>Acme Test<\/span>/);
+    assert.match(page, /<h2>Fee<\/h2>/); assert.match(page, /<h2>TDS<\/h2>/);
+    await hr.post(`/ops/weekly/${acme}`, { week: '2031-05-05', tab: 'compliance', [`m_${key('PIC')}`]: 'Lead Person', [`m_${key('TDS Returns')}`]: 'Filed' });
+    const next = (await hr.get(`/ops/weekly/${acme}?week=2031-05-12`)).text;
+    assert.match(next, /value="Lead Person"/); assert.match(next, /Last: Filed/);
+    await hr.post(`/ops/weekly/${acme}`, { week: '2031-05-05', [`m_${key('TDS Returns: Q1')}`]: 'Done' });
+    assert.equal(get('SELECT value FROM ops_weekly WHERE client_id = ? AND metric = ?', acme, key('TDS Returns'))!.value, 'Filed', 'fields not sent are left alone');
+    assert.equal(get('SELECT value FROM ops_fixed WHERE client_id = ?', acme)!.value, 'Lead Person');
+  });
+
+  it('saves edits, keeps the staffing level in step and audits without free text', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test');
+    await hr.get(`/ops/weekly/${acme}`);
+    const metric = get<{ key: string }>("SELECT key FROM ops_fields WHERE label = 'Fee collection - Pending'")!.key;
+    const invoice = get<{ key: string }>("SELECT key FROM ops_fields WHERE label = 'Invoice shared Date'")!.key;
+    await hr.post(`/ops/weekly/${acme}`, { week: '2031-03-05', [`m_${metric}`]: 'Shared on Monday <b>' });
+    const entry = (await hr.get(`/ops/weekly/${acme}?week=2031-03-03`)).text;
+    assert.match(entry, new RegExp(`Provide date here</small>\\s*<input type="date" name="m_${invoice}"`));
+    assert.match(entry, /Fee collection - Pending amount<\/span><small class="muted">Mention the amount/);
+    assert.match(entry, /Mention the number of months fee overdue<\/small>\s*<input type="number" name="m_fee_pending_since"/);
+    await hr.post(`/ops/weekly/${acme}`, { week: '2031-04-07', [`m_${invoice}`]: 'last Monday', m_fee_pending_since: '2' });
+    assert.equal(get('SELECT 1 FROM ops_weekly WHERE week = ?', '2031-04-07'), undefined, 'a wrong date saves nothing');
+    await hr.get(`/ops/weekly/${acme}`);
+    await hr.post(`/ops/weekly/${acme}`, { week: '2031-04-07', [`m_${invoice}`]: '2031-04-08', m_fee_pending_since: '2' });
+    assert.match((await hr.get(`/ops/weekly/${acme}?week=2031-04-14`)).text, /Last: 08 Apr 2031/);
+    assert.equal(get('SELECT value FROM ops_weekly WHERE week = ? AND metric = ?', '2031-04-07', 'fee_pending_since')!.value, '2');
+    assert.equal(get('SELECT week FROM ops_weekly WHERE value = ?', 'Shared on Monday <b>')!.week, '2031-03-03', 'stored against the Monday');
+    assert.match((await hr.get('/ops/weekly?week=2031-03-07&team=Venus')).text, /Shared on Monday &lt;b&gt;/);
+    const row = get<{ id: number }>("SELECT id FROM ops_access_row WHERE system = 'unmaze' AND item = 'Acme Test'")!.id;
+    const col = get<{ id: number }>("SELECT id FROM ops_access_col WHERE system = 'unmaze'")!.id;
+    await hr.get(`/ops/access/${row}`);
+    await hr.post(`/ops/access/${row}`, { [`c_${col}`]: 'Level 4' });
+    assert.equal(get('SELECT access_level FROM client_staff WHERE client_id = ? AND employee_id = ?', acme, id('rohan.mehta'))!.access_level, 4);
+    await hr.post(`/ops/access/${row}`, { [`c_${col}`]: 'Level 99' });
+    assert.equal(get('SELECT value FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row, col)!.value, 'Level 4');
+    await hr.post(`/ops/clients/${acme}`, { name: 'Acme Test', url: 'javascript:alert(1)' });
+    assert.notEqual(get('SELECT url FROM clients WHERE id = ?', acme)!.url, 'javascript:alert(1)');
+    await hr.post(`/ops/clients/${acme}`, { name: 'Acme Test', partner: 'private partner', category: 'B', service_type: 'Only MIS', fees: '1,25,000' });
+    assert.deepEqual({ ...get('SELECT partner, category, service_type, fees FROM ops_client_master WHERE client_id = ?', acme)! }, { partner: 'private partner', category: 'B', service_type: 'Only MIS', fees: 125000 });
+    const person = get<{ id: number }>("SELECT id FROM ops_mfa_person WHERE person = 'Nobody Known'")!.id;
+    const sys = get<{ key: string }>("SELECT key FROM ops_fields WHERE kind = 'mfa'")!.key;
+    await hr.post('/ops/mfa', { [`s_${person}_${sys}`]: 'Enabled' });
+    assert.equal(get('SELECT status FROM ops_mfa WHERE person_id = ?', person)!.status, 'Enabled');
+    const logged = all<{ detail: string }>("SELECT detail FROM audit_log WHERE action LIKE 'ops.%'").map((a) => a.detail).join(' ');
+    assert.ok(logged.includes('Level 4')); assert.doesNotMatch(logged, /Shared on Monday|private partner|125000/);
+  });
+
+  it('downloads the client master with live totals and takes it back as a bulk upload', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test');
+    await hr.get('/ops/clients');
+    await hr.post('/ops/clients/choices', { partner: 'Pat One\nQuinn Two', team: 'Venus - Vee Head\nFalcon - Eff Head', project_lead: 'Lee Three' });
+    const shown = (await hr.get(`/ops/clients/${acme}`)).text;
+    assert.match(shown, /data-head="Vee Head" selected/); assert.match(shown, /value="Vee Head" readonly/); assert.doesNotMatch(shown, /Contact person|Accounting support/);
+    const file = Buffer.from(await (await fetch(base + '/ops/clients/export.xlsx', { headers: { cookie: hr.cookie } })).arrayBuffer());
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load(file as any);
+    const ws = wb.getWorksheet('Clients')!;
+    assert.deepEqual((ws.getRow(1).values as string[]).slice(1), ['Name', 'Unmaze URL', 'Partner in charge', 'Team', 'Delivery head', 'Project lead', 'Category (A/B/C)', 'Type of services', 'Monthly fees', 'MSME (Yes/No)', 'MSME number']);
+    const names = ws.getColumn(1).values as string[];
+    assert.ok(names.includes('Acme Test') && !names.includes('Gone Test'), 'exited clients are not in the download');
+    const sum = wb.getWorksheet('Fees summary')!; const last = sum.getRow(sum.rowCount);
+    assert.match((last.getCell(3).value as any).formula, /^SUM\(Clients!\$I\$2:/);
+    const row = ws.getRow(names.indexOf('Acme Test'));
+    assert.match((row.getCell(5).value as any).formula, /^IFERROR\(VLOOKUP\(D\d+,Lists!/); assert.equal((row.getCell(5).value as any).result, 'Vee Head');
+    row.getCell(3).value = 'quinn two'; row.getCell(9).value = 90000;
+    const free = names.filter(Boolean).length + 1; // the first empty row, which already carries the delivery head formula
+    ws.getRow(free).values = ['Upload Test', 'https://upload.example.test/', 'Pat One', 'Venus - Vee Head', '', 'lee three', 'a', 'bookkeeping', 'Rs 5,000', 'y', 'UDYAM-XX-00-0000002'];
+    ws.getRow(free + 1).values = ['Bad Test', 'ftp://x', 'Nobody', '', '', '', 'D', '', { formula: '1+1' }];
+    const fd = new FormData(); fd.append('file', new Blob([new Uint8Array(await wb.xlsx.writeBuffer() as ArrayBuffer)]), 'clients.xlsx');
+    await hr.get('/ops/clients/import');
+    const preview = (await hr.req('POST', '/ops/clients/import/preview', undefined, { multipart: fd })).text;
+    assert.match(preview, /<b>1<\/b> to add, <b>1<\/b> to change/); assert.match(preview, /use A, B or C/); assert.match(preview, /Partner in charge: use one of Pat One, Quinn Two/); assert.doesNotMatch(preview, /Columns ignored/); assert.match(preview, /holds a formula/);
+    assert.equal(get('SELECT 1 FROM clients WHERE name = ?', 'Upload Test'), undefined, 'nothing is saved before confirming');
+    await hr.post('/ops/clients/import/apply', { token: /name="token" value="([^"]+)"/.exec(preview)![1] });
+    assert.deepEqual({ ...get('SELECT partner, fees, category FROM ops_client_master WHERE client_id = ?', acme)! }, { partner: 'Quinn Two', fees: 90000, category: 'B' });
+    assert.deepEqual({ ...get('SELECT c.status, c.team, m.category, m.service_type, m.fees FROM clients c JOIN ops_client_master m ON m.client_id = c.id WHERE c.name = ?', 'Upload Test')! }, { status: 'New', team: 'Venus', category: 'A', service_type: 'Book keeping', fees: 5000 });
+    assert.equal(get('SELECT 1 FROM clients WHERE name = ?', 'Bad Test'), undefined);
+    assert.deepEqual({ ...get('SELECT m.msme, m.msme_number FROM clients c JOIN ops_client_master m ON m.client_id = c.id WHERE c.name = ?', 'Upload Test')! }, { msme: 'Yes', msme_number: 'UDYAM-XX-00-0000002' });
+    assert.equal((await (await login('rohan.mehta')).get('/ops/clients/export.xlsx')).status, 403);
+    await hr.get(`/ops/clients/${acme}`);
+    await hr.post(`/ops/clients/${acme}/status`, { to: 'Exit' });
+    assert.equal(get('SELECT status FROM clients WHERE id = ?', acme)!.status, 'Exit');
+    await hr.post(`/ops/clients/${acme}/status`, { to: 'Existing' });
   });
 });
 

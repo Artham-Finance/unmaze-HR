@@ -17,3 +17,73 @@ document.addEventListener('submit', function (e) {
   bar.appendChild(msg); bar.appendChild(yes); bar.appendChild(no);
   f.insertAdjacentElement('afterend', bar); yes.focus();
 }, true);
+// Page tabs (weekly meeting): all tabs belong to one form, so switching never loses what was typed. Without scripts every section shows.
+(function () {
+  var bar = document.querySelector('[data-tabs]'); if (!bar) return;
+  var buttons = bar.querySelectorAll('[data-tab]');
+  function show(key) {
+    buttons.forEach(function (b) { var on = b.dataset.tab === key; b.classList.toggle('active', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+    document.querySelectorAll('[data-panel]').forEach(function (p) { p.hidden = p.dataset.panel !== key; });
+    document.querySelectorAll('input[name="tab"]').forEach(function (i) { i.value = key; });
+    document.querySelectorAll('a[data-keep-tab]').forEach(function (a) { a.setAttribute('href', a.getAttribute('href').replace(/tab=[a-z]*/, 'tab=' + key)); });
+  }
+  buttons.forEach(function (b) { b.addEventListener('click', function () { show(b.dataset.tab); }); });
+  show(bar.dataset.tabs);
+})();
+// Search box above a list of links (weekly meeting clients): hides the links, and team headings, that do not match.
+(function () {
+  var box = document.querySelector('[data-filter-list]'); if (!box) return;
+  var list = box.parentNode.querySelector('.clientscroll');
+  box.addEventListener('input', function () {
+    var q = box.value.trim().toLowerCase();
+    list.querySelectorAll('.clientgroup').forEach(function (g) {
+      var any = false;
+      g.querySelectorAll('a').forEach(function (a) { var hit = a.textContent.toLowerCase().indexOf(q) !== -1; a.hidden = !hit; any = any || hit; });
+      g.hidden = !any;
+    });
+  });
+  var on = list.querySelector('a.active'); if (on) list.scrollTop = Math.max(0, on.offsetTop - list.offsetTop - list.clientHeight / 2);
+})();
+// Side menu: can be hidden to give the page more room. The choice is remembered on this computer.
+(function () {
+  var btn = document.querySelector('[data-side-toggle]'); if (!btn) return;
+  var shell = btn.closest('.shell');
+  function apply(hidden) {
+    shell.classList.toggle('nomenu', hidden);
+    btn.textContent = hidden ? '»' : '« Hide menu';
+    btn.title = hidden ? 'Show menu' : 'Hide menu';
+    btn.setAttribute('aria-label', btn.title);
+    btn.setAttribute('aria-expanded', String(!hidden));
+  }
+  var saved = false;
+  try { saved = localStorage.getItem('menuHidden') === '1'; } catch (e) { /* storage blocked: start open */ }
+  apply(saved);
+  btn.addEventListener('click', function () {
+    var hidden = !shell.classList.contains('nomenu');
+    apply(hidden);
+    try { localStorage.setItem('menuHidden', hidden ? '1' : '0'); } catch (e) { /* not remembered */ }
+  });
+})();
+// Client master: the delivery head follows the chosen team.
+(function () {
+  document.querySelectorAll('select[data-team-head]').forEach(function (team) {
+    var out = team.form && team.form.querySelector('[data-head-output]'); if (!out) return;
+    team.addEventListener('change', function () { var o = team.options[team.selectedIndex]; out.value = (o && o.getAttribute('data-head')) || ''; });
+  });
+})();
+// Pick-several lists (clients on the joining set-up sheets): the closed box shows what is ticked, and the search box narrows the list.
+(function () {
+  document.querySelectorAll('[data-multi]').forEach(function (box) {
+    var out = box.querySelector('[data-multi-summary]'); var search = box.querySelector('[data-multi-search]');
+    box.addEventListener('change', function () {
+      var on = Array.prototype.map.call(box.querySelectorAll('input[type="checkbox"]:checked'), function (i) { return i.value; });
+      out.textContent = on.length ? on.join('; ') : 'Pick from the client master';
+    });
+    if (search) search.addEventListener('input', function () {
+      var q = search.value.trim().toLowerCase();
+      box.querySelectorAll('label.chk').forEach(function (l) { l.hidden = l.textContent.toLowerCase().indexOf(q) === -1; });
+    });
+  });
+})();
+// Print buttons (the BGV report page).
+document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('[data-print]')) window.print(); });

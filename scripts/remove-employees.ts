@@ -17,7 +17,7 @@ const keepEmails: string[] = []; process.argv.forEach((a, i) => { if (a === '--k
 if (!keepEmails.length) { console.error('Usage: npm run remove:employees -- --keep <email> [--keep <email>] [--dry-run]'); process.exit(1); }
 // rows in these tables are about one person (column employee_id): they are deleted with the person
 const PERSON = ['password_history', 'recovery_codes', 'sessions', 'leave_entitlements', 'leave_requests', 'attendance', 'regularisations', 'checklist_cases', 'appraisals', 'acknowledgements', 'training_attendees',
-  'employee_skills', 'access_review_items', 'jml_events', 'employee_extra', 'employee_docs', 'tool_access', 'client_staff', 'training_feedback', 'training_feedback_status', 'conduct_records', 'bgv_records', 'employee_setup'];
+  'employee_skills', 'access_review_items', 'jml_events', 'employee_extra', 'employee_docs', 'tool_access', 'client_staff', 'training_feedback', 'training_feedback_status', 'conduct_records', 'bgv_records', 'employee_setup', 'ops_access_col', 'ops_mfa_person'];
 
 openDb();
 const keep = keepEmails.map((e) => get<any>('SELECT id, first_name, last_name, email, role, status FROM employees WHERE email = ? COLLATE NOCASE', e));

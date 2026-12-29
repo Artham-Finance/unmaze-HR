@@ -1,0 +1,29 @@
+/* Printed BGV report (see src/bgvreport.ts): follows the company's Word template. */
+@page { size: A4; margin: 14mm 16mm; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #e9ecf1; color: #111; font: 11pt/1.45 Calibri, Carlito, "Segoe UI", Arial, sans-serif; }
+.toolbar { display: flex; justify-content: space-between; align-items: center; max-width: 210mm; margin: 12px auto; padding: 0 8px; }
+.toolbar a { color: #0f5c4d; } .toolbar button { font: inherit; padding: .45rem 1rem; border: 0; border-radius: 6px; background: #0f5c4d; color: #fff; cursor: pointer; }
+table.page { width: 100%; max-width: 210mm; margin: 0 auto 20px; background: #fff; border-collapse: collapse; box-shadow: 0 1px 6px rgba(0,0,0,.18); }
+table.page > thead > tr > td { padding: 8mm 18mm 2mm; text-align: center; }
+table.page > tbody > tr > td { padding: 0 18mm 6mm; }
+table.page > tfoot > tr > td { padding: 2mm 18mm 6mm; }
+.logo { width: 46mm; height: auto; }
+.foot { display: flex; justify-content: space-between; gap: 1rem; border-top: 1px solid #bbb; padding-top: 2mm; font-size: 8.5pt; color: #555; }
+h1 { font-size: 17pt; color: #17365d; margin: 4mm 0 3mm; } h2 { font-size: 13pt; color: #365f91; margin: 5mm 0 2mm; break-after: avoid; } h3 { font-size: 11.5pt; color: #365f91; margin: 3mm 0 1.5mm; break-after: avoid; }
+section { break-inside: avoid; }
+table.grid { width: 100%; border-collapse: collapse; margin: 0 0 3mm; table-layout: fixed; }
+table.grid th, table.grid td { border: 1px solid #555; padding: 1.2mm 2.5mm; text-align: left; vertical-align: top; overflow-wrap: anywhere; font-weight: 400; }
+table.grid thead th { background: #dbe5f1; font-weight: 700; } table.grid tbody th { background: #dbe5f1; }
+table.two td:first-child, table.two th:first-child { width: 34%; }
+table.three th:nth-child(1) { width: 30%; } table.three th:nth-child(2) { width: 36%; }
+.opt { white-space: nowrap; margin-right: 3mm; }
+.draft { border: 1px dashed #b42318; color: #b42318; padding: 1mm 3mm; display: inline-block; margin: 0; }
+.rec { margin: 2mm 0; } .sign { height: 18mm; }
+@media print {
+  body { background: #fff; } .toolbar { display: none; }
+  table.page { max-width: none; margin: 0; box-shadow: none; }
+  table.page > thead > tr > td, table.page > tbody > tr > td, table.page > tfoot > tr > td { padding-left: 0; padding-right: 0; }
+  table.page > thead > tr > td { padding-top: 0; } table.page > tfoot > tr > td { padding-bottom: 0; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

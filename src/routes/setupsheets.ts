@@ -13,34 +13,35 @@ import { needPerm, render, back, notFound, forbidden, S, oneOf, body, idParam } 
 import { html, raw, form, table, button, badge, statusBadge, fmtDate, fmtTs } from '../views.ts';
 import { fullName, doneDateLabel, checklistStart, doneDateError, maybeCompleteCase } from '../lib.ts';
 import { today, iso, isDate } from '../clock.ts';
-import { bgvStatusOf } from './bgv.ts';
+import { bgvStatusOf, bgvRef } from './bgv.ts';
 import type { Raw } from '../views.ts';
 
 export const setupRouter = Router();
 
-type Field = { key: string; label: string; kind: 'text' | 'area' | 'select' | 'check'; options?: string[]; max?: number; hint?: string };
-interface Def { key: string; label: string; match: RegExp; fields: Field[]; summary: string[] }
+/* Field kinds: email = picked from the employee directory; account = text that starts as the person's work email; clients = any number of names from the client master; date = a date picker. */
+type Field = { key: string; label: string; kind: 'text' | 'area' | 'select' | 'email' | 'account' | 'clients' | 'date'; options?: string[]; max?: number };
+interface Def { key: string; label: string; match: RegExp; fields: Field[]; summary: string[]; dateLabel?: string }
 const REMARKS: Field = { key: 'remarks', label: 'Remarks', kind: 'area', max: 400 };
+const REQUESTED: Field = { key: 'request_date', label: 'Email request date', kind: 'date' };
+const ACCOUNT: Field = { key: 'account', label: 'Account (email) invited', kind: 'account', max: 120 };
 export const SETUP: Def[] = [
   { key: 'bgv', label: 'BGV', match: /^bgv/i, fields: [], summary: [] },
   { key: 'email', label: 'Email access', match: /^e-?mail/i, summary: ['address'], fields: [
-    { key: 'address', label: 'Email address created', kind: 'text', max: 120 }, { key: 'groups', label: 'Aliases / groups joined', kind: 'area', max: 300 },
-    { key: 'mfa', label: 'Two-step verification switched on', kind: 'check' }, REMARKS] },
+    { key: 'address', label: 'Email address created', kind: 'email', max: 120 }, { key: 'mfa', label: 'Two-step verification switched on', kind: 'select', options: ['Yes', 'No'] }, REMARKS] },
   { key: 'unmaze', label: 'Unmaze app access', match: /^unmaze/i, summary: ['account', 'role'], fields: [
-    { key: 'account', label: 'Account / user name', kind: 'text', max: 120 }, { key: 'role', label: 'Role / access level', kind: 'text', max: 120 },
-    { key: 'scope', label: 'Clients or workspaces opened', kind: 'area', max: 300 }, REMARKS] },
-  { key: 'basecamp', label: 'Basecamp access', match: /^basecamp/i, summary: ['account', 'level'], fields: [
-    { key: 'account', label: 'Account (email) invited', kind: 'text', max: 120 }, { key: 'projects', label: 'Projects / teams added to', kind: 'area', max: 300 },
-    { key: 'level', label: 'Access level', kind: 'select', options: ['Full access', 'Limited access', 'Read only', 'Client / guest'] }, REMARKS] },
+    REQUESTED, { ...ACCOUNT, label: 'Account / user name' }, { key: 'role', label: 'Role / access level', kind: 'select', options: ['Level 1', 'Level 2', 'Level 3', 'Level 4', 'Level 5', 'Level 6'] },
+    { key: 'scope', label: 'Clients or workspaces opened', kind: 'clients' }, REMARKS] },
+  { key: 'basecamp', label: 'Basecamp access', match: /^basecamp/i, summary: ['account', 'projects'], fields: [REQUESTED, ACCOUNT, { key: 'projects', label: 'Projects / teams added to', kind: 'clients' }, REMARKS] },
   { key: 'dropbox', label: 'Dropbox access', match: /^dropbox/i, summary: ['account', 'permission'], fields: [
-    { key: 'account', label: 'Account (email) invited', kind: 'text', max: 120 }, { key: 'folders', label: 'Folders shared', kind: 'area', max: 300 },
-    { key: 'permission', label: 'Permission', kind: 'select', options: ['Can edit', 'Can view only'] }, REMARKS] },
-  { key: 'system', label: 'System access', match: /^system/i, summary: ['ownership', 'device'], fields: [
-    { key: 'ownership', label: 'Whose device', kind: 'select', options: ['Company laptop', 'BYOD (own device)', 'Other'] }, { key: 'device', label: 'Make and model', kind: 'text', max: 120 },
-    { key: 'asset', label: 'Asset tag or serial number', kind: 'text', max: 60 },
-    { key: 'chk_encryption', label: 'Disk encryption on', kind: 'check' }, { key: 'chk_antivirus', label: 'Antivirus / endpoint protection installed', kind: 'check' },
-    { key: 'chk_lock', label: 'Screen lock set', kind: 'check' }, { key: 'chk_updates', label: 'Automatic operating-system updates on', kind: 'check' }, REMARKS] },
+    REQUESTED, ACCOUNT, { key: 'folders', label: 'Folders shared', kind: 'clients' }, { key: 'permission', label: 'Permission', kind: 'select', options: ['Restricted', 'Admin'] }, REMARKS] },
+  { key: 'system', label: 'System access', match: /^system/i, summary: ['remarks'], dateLabel: 'Configuration date', fields: [REMARKS] },
 ];
+export const dateLabelOf = (d: Def): string => d.dateLabel ?? doneDateLabel('Access');
+/** What a field starts with before anything is saved: the person's work email, for the email and account fields. */
+export const defaultOf = (f: Field, emp: any): string => (f.kind === 'email' || f.kind === 'account' ? emp.email ?? '' : '');
+export const clientNames = (): string[] => all<any>("SELECT name FROM clients WHERE status != 'Exit' ORDER BY name COLLATE NOCASE").map((c) => c.name);
+export const directoryEmails = (): string[] => all<any>("SELECT email FROM employees WHERE status != 'left' AND is_active = 1 ORDER BY email COLLATE NOCASE").map((e) => e.email);
+export const splitList = (v: string): string[] => v.split(';').map((x) => x.trim()).filter(Boolean);
 export const setupDef = (title: string): Def | undefined => SETUP.find((d) => d.match.test(String(title).trim()));
 /** The grouped items only exist on onboarding checklists. */
 export const setupKindOf = (t: { title: string }, c: { kind: string }): Def | undefined => (c.kind === 'onboarding' ? setupDef(t.title) : undefined);
@@ -91,14 +92,22 @@ const mayView = (u: any, emp: any, key: string): boolean => isHR(u) || emp.id ==
 /** True when a value looks like a password or a one-time code, which these sheets must never hold ("password: ...", "otp 123456", a bare 4 to 8 digit code). */
 export function looksSecret(key: string, v: string): boolean {
   if (/\b(pass(word|wd|code|phrase)?|pwd|otp|one[- ]?time (code|password|pin)|verification code|secret|api[- ]?key|token)\b\s*(is|[:=\-])/i.test(v)) return true;
-  return key !== 'asset' && key !== 'device' && /^\d{4,8}$/.test(v.trim());
+  return /^\d{4,8}$/.test(v.trim());
 }
 const fld = (f: Field, v: string, off: boolean): Raw => {
-  const name = `f_${f.key}`;
-  if (f.kind === 'check') return html`<label class="chk"><input type="checkbox" name="${name}" value="1" ${v === '1' ? raw('checked') : ''} ${off ? raw('disabled') : ''}> ${f.label}</label>`;
-  if (f.kind === 'select') return html`<label class="f"><span>${f.label}</span><select name="${name}" ${off ? raw('disabled') : ''}><option value="">— select —</option>${f.options!.map((o) => html`<option ${o === v ? raw('selected') : ''}>${o}</option>`)}</select></label>`;
-  if (f.kind === 'area') return html`<label class="f"><span>${f.label}</span><textarea name="${name}" rows="2" maxlength="${f.max ?? 300}" ${off ? raw('disabled') : ''}>${v}</textarea></label>`;
-  return html`<label class="f"><span>${f.label}</span><input name="${name}" value="${v}" maxlength="${f.max ?? 120}" autocomplete="off" ${off ? raw('disabled') : ''}></label>`;
+  const name = `f_${f.key}`; const dis = off ? raw('disabled') : '';
+  if (f.kind === 'select' || f.kind === 'email') {
+    const opts = f.kind === 'select' ? f.options! : directoryEmails(); const all_ = v && !opts.includes(v) ? [v, ...opts] : opts;
+    return html`<label class="f"><span>${f.label}</span><select name="${name}" ${dis}><option value="">— select —</option>${all_.map((o) => html`<option ${o === v ? raw('selected') : ''}>${o}</option>`)}</select></label>`;
+  }
+  if (f.kind === 'clients') {
+    const chosen = splitList(v); const names = clientNames(); const list = [...chosen.filter((c) => !names.includes(c)), ...names];
+    return html`<div class="f multi-f"><span class="lbl">${f.label}</span><details class="multi" data-multi><summary data-multi-summary>${chosen.length ? chosen.join('; ') : 'Pick from the client master'}</summary>
+      <input type="search" placeholder="Search clients" aria-label="Search clients" data-multi-search><div class="checks">${list.map((c) => html`<label class="chk"><input type="checkbox" name="${name}" value="${c}" ${chosen.includes(c) ? raw('checked') : ''} ${dis}> ${c}</label>`)}</div></details></div>`;
+  }
+  if (f.kind === 'date') return html`<label class="f"><span>${f.label}</span><input type="date" name="${name}" value="${v}" max="${today()}" ${dis}></label>`;
+  if (f.kind === 'area') return html`<label class="f"><span>${f.label}</span><textarea name="${name}" rows="2" maxlength="${f.max ?? 300}" ${dis}>${v}</textarea></label>`;
+  return html`<label class="f"><span>${f.label}</span><input name="${name}" value="${v}" maxlength="${f.max ?? 120}" autocomplete="off" ${dis}></label>`;
 };
 function context(req: any, res: any) {
   const u = req.user!; const d = SETUP.find((x) => x.key === req.params.key); const emp = get<any>('SELECT * FROM employees WHERE id = ?', idParam(req, 'eid'));
@@ -123,15 +132,17 @@ setupRouter.get('/onboarding/sheets/:key/:eid', needPerm('tasks.own'), (req, res
   const off = !hr; const t = s.task; const c = s.case;
   const taskLine = t ? html`<p>Onboarding checklist task <a href="/onboarding/cases/${c.id}"><b>${t.title}</b></a>: ${statusBadge(t.status)}${t.status === 'done' ? ` on ${t.done_on ? fmtDate(t.done_on) : 'a date not recorded'}` : ''}.</p>` : html`<p class="muted small">${fullName(emp)} has no onboarding checklist. The sheet works on its own; if a checklist is started later its task will show this sheet.</p>`;
   const offer = hr && t && mismatch(s) && c.status === 'open' ? html`<div class="card notice"><h2>The checklist task does not match this sheet</h2><p>The sheet says <b>${STATUS_LABEL[s.status]}</b>${s.status === 'done' && s.done_on ? ` on ${fmtDate(s.done_on)}` : ''}; the task is <b>${t.status}</b>${t.status === 'done' && t.done_on ? ` (${fmtDate(t.done_on)})` : ''}. Nothing changes until you confirm.</p>
-    ${form(req.sess!.csrf, `/onboarding/sheets/${d.key}/${emp.id}/match-task`, html`${s.status === 'done' ? html`<label class="inl"><span>Date access given</span><input type="date" name="done_on" value="${s.done_on ?? ''}" min="${checklistStart(c)}" max="${today()}" required></label>` : ''}${button('Make the task match this sheet', 'ok')}`, { confirm: 'Update the onboarding checklist task to match this sheet?' })}</div>` : '';
+    ${form(req.sess!.csrf, `/onboarding/sheets/${d.key}/${emp.id}/match-task`, html`${s.status === 'done' ? html`<label class="inl"><span>${dateLabelOf(d)}</span><input type="date" name="done_on" value="${s.done_on ?? ''}" min="${checklistStart(c)}" max="${today()}" required></label>` : ''}${button('Make the task match this sheet', 'ok')}`, { confirm: 'Update the onboarding checklist task to match this sheet?' })}</div>` : '';
   res.send(render(req, `${d.label}: ${fullName(emp)}`, html`
-  <div class="card"><p>${sbadge(s.status)}${s.status === 'done' ? ` · ${doneDateLabel('Access')}: ${s.done_on ? fmtDate(s.done_on) : 'not recorded'}` : ''} · joined ${fmtDate(emp.join_date)} · <a href="/directory/${emp.id}">Employee profile</a> · <a href="/onboarding/sheets/${d.key}">All ${d.label} sheets</a></p>${taskLine}</div>
+  <div class="card"><p>${sbadge(s.status)}${s.status === 'done' ? ` · ${dateLabelOf(d)}: ${s.done_on ? fmtDate(s.done_on) : 'not recorded'}` : ''} · <a href="/directory/${emp.id}">Employee profile</a> · <a href="/onboarding/sheets/${d.key}">All ${d.label} sheets</a></p>
+  <dl class="refline"><div><dt>Employee code</dt><dd>${emp.code}</dd></div><div><dt>Name</dt><dd>${fullName(emp)}</dd></div><div><dt>Joining date</dt><dd>${fmtDate(emp.join_date)}</dd></div>
+  ${hr || emp.id === x.u.id ? html`<div><dt>BGV status</dt><dd><a href="/bgv/${emp.id}">${bgvRef(emp.id)}</a></dd></div>` : ''}</dl>${taskLine}</div>
   ${offer}
   <div class="card"><h2>${d.label} details</h2>
   ${form(req.sess!.csrf, `/onboarding/sheets/${d.key}/${emp.id}`, html`<div class="grid2"><label class="f"><span>Status</span><select name="status" ${off ? raw('disabled') : ''}>${statusOpts.map(([k, l]) => html`<option value="${k}" ${k === (s.row || s.task ? s.status : '') ? raw('selected') : ''}>${l}</option>`)}</select></label>
-    <label class="f"><span>${doneDateLabel('Access')}</span><input type="date" name="done_on" value="${s.done_on ?? ''}" min="${emp.join_date}" max="${today()}" ${off ? raw('disabled') : ''}></label></div>
-    <div class="grid2">${d.fields.filter((f) => f.kind !== 'check').map((f) => fld(f, s.data[f.key] ?? '', off))}</div>
-    ${d.fields.some((f) => f.kind === 'check') ? html`<h3>Security checks</h3>${d.fields.filter((f) => f.kind === 'check').map((f) => fld(f, s.data[f.key] ?? '', off))}` : ''}
+    ${d.fields.filter((f) => f.key === 'request_date').map((f) => fld(f, s.data[f.key] ?? '', off))}
+    <label class="f"><span>${dateLabelOf(d)}</span><input type="date" name="done_on" value="${s.done_on ?? ''}" min="${emp.join_date}" max="${today()}" ${off ? raw('disabled') : ''}></label></div>
+    <div class="grid2">${d.fields.filter((f) => f.key !== 'request_date').map((f) => fld(f, s.data[f.key] || defaultOf(f, emp), off))}</div>
     ${hr ? button('Save', 'primary') : ''}`)}
   <p class="muted small">Record work-account details only. Never type a password or a one-time code here. The date cannot be in the future or before the joining date (${fmtDate(emp.join_date)}); HR can back-date and change it later, and every change is logged. ${s.row ? html`Last saved ${fmtTs(s.row.updated_at)}${meta ? ` by ${meta.first_name} ${meta.last_name}` : ''}.` : 'Nothing saved yet.'}${hr ? '' : ' You can view this sheet; Only HR fills it in.'}</p></div>`));
 });
@@ -139,7 +150,14 @@ setupRouter.get('/onboarding/sheets/:key/:eid', needPerm('tasks.own'), (req, res
 setupRouter.post('/onboarding/sheets/:key/:eid', needPerm('onboarding.manage'), (req, res) => {
   const x = context(req, res); if (!x) return; const { d, emp, u } = x; const page = `/onboarding/sheets/${d.key}/${emp.id}`; const b = body(req); const cur = sheetState(emp.id, d.key);
   const nu: Record<string, string> = {};
-  for (const f of d.fields) { const v = b[`f_${f.key}`]; nu[f.key] = f.kind === 'check' ? (v === '1' ? '1' : '') : f.kind === 'select' ? (oneOf(S(v, 40), f.options as readonly string[]) ?? '') : S(v, f.max ?? 300); }
+  for (const f of d.fields) {
+    const v = b[`f_${f.key}`];
+    if (f.kind === 'clients') { const known = new Set([...clientNames(), ...splitList(cur.data[f.key] ?? '')]); nu[f.key] = [...new Set((Array.isArray(v) ? v : [v]).map((x) => S(x, 200)).filter((x) => known.has(x)))].join('; '); }
+    else if (f.kind === 'select') nu[f.key] = oneOf(S(v, 40), f.options as readonly string[]) ?? '';
+    else if (f.kind === 'email') { const x = S(v, 120); nu[f.key] = x === (cur.data[f.key] ?? '') || directoryEmails().includes(x) ? x : ''; }
+    else if (f.kind === 'date') { const x = S(v, 10); if (x && (!isDate(x) || x > today())) return back(req, res, page, `${f.label}: enter a valid date, not in the future. Nothing was saved.`, 'err'); nu[f.key] = x; }
+    else nu[f.key] = S(v, f.max ?? 300);
+  }
   const secret = d.fields.find((f) => (f.kind === 'text' || f.kind === 'area') && nu[f.key] && looksSecret(f.key, nu[f.key])); if (secret) return back(req, res, page, `"${secret.label}" looks like a password or a one-time code. Never record those here; nothing was saved.`, 'err');
   const fields = d.fields.filter((f) => (cur.data[f.key] ?? '') !== nu[f.key]).map((f) => f.key);
   const chosen = oneOf(S(b.status, 20), SAVED_STATUS); const status: SheetStatus = chosen ?? (cur.status !== 'not_recorded' ? cur.status : fields.length ? 'pending' : 'not_recorded');
@@ -148,7 +166,9 @@ setupRouter.post('/onboarding/sheets/:key/:eid', needPerm('onboarding.manage'), 
     if (emp.join_date && dateRaw < emp.join_date) return back(req, res, page, `The date cannot be before the employee's joining date (${emp.join_date}).`, 'err'); done_on = dateRaw; }
   const changes: Record<string, { old: unknown; new: unknown }> = {};
   if (status !== cur.status) changes.status = { old: cur.status, new: status }; if (status === 'done' && done_on !== cur.done_on || cur.done_on && status !== 'done') changes.done_on = { old: cur.done_on, new: done_on };
-  if (status === 'not_recorded' || (!fields.length && !Object.keys(changes).length)) return back(req, res, page, 'Nothing was changed.');
+  // the email / account fields arrive pre-filled: saving a sheet nobody has touched records nothing
+  const onlyDefaults = !cur.row && !chosen && fields.every((k) => nu[k] === defaultOf(d.fields.find((f) => f.key === k)!, emp));
+  if (status === 'not_recorded' || onlyDefaults || (!fields.length && !Object.keys(changes).length)) return back(req, res, page, 'Nothing was changed.');
   tx(() => { run('INSERT INTO employee_setup (employee_id, item, status, done_on, data, updated_by, updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(employee_id, item) DO UPDATE SET status = excluded.status, done_on = excluded.done_on, data = excluded.data, updated_by = excluded.updated_by, updated_at = excluded.updated_at',
       emp.id, d.key, status, done_on, JSON.stringify(nu), u.id, iso());
     audit(req, 'setup.sheet_saved', 'employee', emp.id, { item: d.key, fields_changed: fields, ...changes }); });
@@ -196,7 +216,7 @@ export function syncSheetFromTask(taskId: number, actor: any): void {
 export function setupCells(c: any, u: any): Raw[] {
   return SETUP.map((d) => {
     if (c.kind !== 'onboarding') return html`<span class="muted">—</span>`;
-    if (d.key === 'bgv') { if (!(isHR(u) || c.employee_id === u.id)) return html`<span class="muted">—</span>`; const s = bgvStatusOf(c.employee_id); return html`<a href="/bgv/${c.employee_id}">${s.status === 'none' ? 'Not started' : s.label.split(':')[0]}</a>`; }
+    if (d.key === 'bgv') { if (!(isHR(u) || c.employee_id === u.id)) return html`<span class="muted">—</span>`; return html`<a href="/bgv/${c.employee_id}">${bgvRef(c.employee_id)}</a>`; }
     const s = sheetState(c.employee_id, d.key);
     return html`<a href="/onboarding/sheets/${d.key}/${c.employee_id}">${s.status === 'not_recorded' ? 'Open sheet' : 'View sheet'}</a><br>${sbadge(s.status)}`;
   });
@@ -219,7 +239,7 @@ setupRouter.get('/onboarding/sheets/:key', needPerm('tasks.own'), (req, res) => 
   const rows = states.map(({ e, s }) => [html`<a href="/onboarding/sheets/${d.key}/${e.id}">${fullName(e)}</a>`, fmtDate(s.case?.anchor_date ?? e.join_date), sbadge(s.status), s.status === 'done' ? (s.done_on ? fmtDate(s.done_on) : 'not recorded') : '—', summaryOf(d, s), html`<a href="/onboarding/sheets/${d.key}/${e.id}">${isHR(u) ? 'Open sheet' : 'View sheet'}</a>`]);
   res.send(render(req, d.label, html`<div class="card"><p><a href="/onboarding">Back to Onboarding &amp; tasks</a>${isHR(u) ? html` · <a class="btn" href="/onboarding/setup.xlsx?item=${d.key}">Download this sheet (Excel)</a> <a class="btn" href="/onboarding/setup/import">Upload Excel</a>` : ''}</p>
   <p>${(['done', 'pending', 'not_applicable', 'not_recorded'] as SheetStatus[]).map((k) => html`<span class="badge muted">${STATUS_LABEL[k]}: ${n(k)}</span> `)}</p>
-  ${table(['Employee', 'Joining date', 'Status', 'Date access given', 'Recorded', ''], rows, { empty: 'No employees to show.' })}
+  ${table(['Employee', 'Joining date', 'Status', dateLabelOf(d), 'Recorded', ''], rows, { empty: 'No employees to show.' })}
     <p class="muted small">${isHR(u) ? 'Only HR fills in the sheets. Every current employee is listed, with or without an onboarding checklist.' : 'You can view the sheets of the people you are allowed to see.'}</p></div>`));
 });
 
@@ -230,8 +250,8 @@ export const pickedEmployee = (u: any, q: unknown): number | null => { const id 
 /** One person's six joining sheets one below the other, each a link (BGV is shown to HR and the person only). Works with or without an onboarding checklist. The caller has already checked the viewer may see this person. */
 export function joiningSheets(u: any, emp: any, withHeading = true): Raw {
   const rows = SETUP.map((d, i) => {
-    if (d.key === 'bgv') { if (!(isHR(u) || emp.id === u.id)) return [i + 1, d.label, '—', '—', html`<span class="muted">not shown to managers</span>`, '']; const s = bgvStatusOf(emp.id);
-      return [i + 1, html`<a href="/bgv/${emp.id}"><b>${d.label}</b></a>`, badge(s.label, s.status === 'complete' ? 'ok' : s.status === 'none' ? 'muted' : 'warn'), '—', '', html`<a href="/bgv/${emp.id}">${isHR(u) ? 'Open BGV' : 'Open'}</a>`]; }
+    if (d.key === 'bgv') { if (!(isHR(u) || emp.id === u.id)) return [i + 1, d.label, '—', '—', html`<span class="muted">not shown to managers</span>`, '']; const s = bgvRef(emp.id);
+      return [i + 1, html`<a href="/bgv/${emp.id}"><b>${d.label}</b></a>`, badge(s, s === 'Done' ? 'ok' : s === 'Pending' ? 'warn' : 'muted'), '—', bgvStatusOf(emp.id).label, html`<a href="/bgv/${emp.id}">${isHR(u) ? 'Open BGV' : 'Open'}</a>`]; }
     const s = sheetState(emp.id, d.key); const href = `/onboarding/sheets/${d.key}/${emp.id}`;
     return [i + 1, html`<a href="${href}"><b>${d.label}</b></a>`, sbadge(s.status), s.status === 'done' ? (s.done_on ? fmtDate(s.done_on) : 'not recorded') : '—', summaryOf(d, s), html`<a href="${href}">${isHR(u) ? 'Open sheet' : 'View sheet'}</a>`]; });
   const c = linkedCase(emp.id);

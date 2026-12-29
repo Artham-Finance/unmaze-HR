@@ -16,15 +16,18 @@ import { fullName } from '../lib.ts';
 import { today, iso } from '../clock.ts';
 import { safeCell, asDate, rawOf, textOf, parseDate, type Cellv } from '../xlsxutil.ts';
 import { validateUpload } from '../uploads.ts';
-import { bgvStatusOf } from './bgv.ts';
-import { SETUP, STATUS_LABEL, SHEET_TO_TASK, sheetState, linkedCase, itemTask, matchTask, looksSecret, type SheetStatus } from './setupsheets.ts';
+import { bgvRef } from './bgv.ts';
+import { SETUP, STATUS_LABEL, SHEET_TO_TASK, sheetState, linkedCase, itemTask, matchTask, looksSecret, dateLabelOf, defaultOf, clientNames, directoryEmails, splitList, type SheetStatus } from './setupsheets.ts';
 
 export const setupBulkRouter = Router();
 const MAX_ROWS = 1000, MAX_FILE = 5 * 1024 * 1024, TTL_MS = 30 * 60 * 1000;
 const ITEMS = SETUP.filter((d) => d.key !== 'bgv');
 type Item = (typeof ITEMS)[number]; type Field = Item['fields'][number];
 interface Col { item: Item; kind: 'status' | 'date' | 'field'; field?: Field; header: string }
-const COLS: Col[] = ITEMS.flatMap((d) => [{ item: d, kind: 'status' as const, header: `${d.label} – Status` }, { item: d, kind: 'date' as const, header: `${d.label} – Date access given` }, ...d.fields.map((f) => ({ item: d, kind: 'field' as const, field: f, header: `${d.label} – ${f.label}` }))]);
+const fieldCol = (d: Item, f: Field): Col => ({ item: d, kind: 'field', field: f, header: `${d.label} – ${f.label}` });
+// column order follows the sheet page: Status, the request date, the date the access was given (or set up), then the details
+const COLS: Col[] = ITEMS.flatMap((d) => [{ item: d, kind: 'status' as const, header: `${d.label} – Status` }, ...d.fields.filter((f) => f.key === 'request_date').map((f) => fieldCol(d, f)),
+  { item: d, kind: 'date' as const, header: `${d.label} – ${dateLabelOf(d)}` }, ...d.fields.filter((f) => f.key !== 'request_date').map((f) => fieldCol(d, f))]);
 const norm = (h: string) => h.replace(/[–—-]+/g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
 const COL_BY_HEADER = new Map(COLS.map((c) => [norm(c.header), c]));
 const REF_HEADERS = ['employee code', 'name (reference)', 'joining date (reference)', 'bgv status (reference only)'];
@@ -38,23 +41,29 @@ async function workbookFor(req: any, only?: string): Promise<Buffer> {
   const items = ITEMS.filter((d) => !only || d.key === only); const cols = COLS.filter((c) => items.includes(c.item));
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Set-up', { views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }] });
   const lead = ['Employee code', 'Name (reference)', 'Joining date (reference)', 'BGV status (reference only)'];
-  ws.columns = [...lead.map((h, i) => ({ header: h, width: [14, 26, 16, 20][i] })), ...cols.map((c) => ({ header: c.header, width: c.kind === 'status' ? 16 : c.kind === 'date' ? 18 : c.field!.kind === 'area' ? 34 : c.field!.kind === 'check' ? 16 : 26 }))];
+  ws.columns = [...lead.map((h, i) => ({ header: h, width: [14, 26, 16, 20][i] })), ...cols.map((c) => ({ header: c.header, width: c.kind === 'status' ? 16 : c.kind === 'date' || c.field!.kind === 'date' ? 18 : c.field!.kind === 'area' || c.field!.kind === 'clients' ? 34 : c.field!.kind === 'select' ? 18 : 28 }))];
   const head = ws.getRow(1); head.alignment = { wrapText: true, vertical: 'middle' }; head.height = 36;
   head.eachCell((cell, i) => { const idx = i <= lead.length ? -1 : items.indexOf(cols[i - lead.length - 1].item); cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: idx < 0 ? 'FF6B7280' : HEAD_FILL[idx % 2] } }; });
   const tally = new Map<string, Record<SheetStatus, number>>(items.map((d) => [d.key, { done: 0, pending: 0, not_applicable: 0, not_recorded: 0 }]));
   for (const e of people) {
     const states = new Map(items.map((d) => [d.key, sheetState(e.id, d.key)])); for (const d of items) tally.get(d.key)![states.get(d.key)!.status]++;
-    ws.addRow([safeCell(e.code), safeCell(fullName(e)), e.join_date ? asDate(e.join_date) : null, bgvStatusOf(e.id).label,
+    ws.addRow([safeCell(e.code), safeCell(fullName(e)), e.join_date ? asDate(e.join_date) : null, bgvRef(e.id),
       ...cols.map((c) => { const s = states.get(c.item.key)!;
         if (c.kind === 'status') return STATUS_LABEL[s.status]; if (c.kind === 'date') return s.status === 'done' && s.done_on ? asDate(s.done_on) : null;
-        const v = s.data[c.field!.key] ?? ''; return c.field!.kind === 'check' ? (v === '1' ? 'Yes' : '') : safeCell(v); })]);
+        const v = s.data[c.field!.key] || defaultOf(c.field!, e); return c.field!.kind === 'date' ? (v ? asDate(v) : null) : safeCell(v); })]);
   }
   const last = Math.max(people.length + 1, 2); ws.getColumn(3).numFmt = 'dd-mmm-yyyy';
-  cols.forEach((c, i) => { const ci = lead.length + 1 + i; if (c.kind === 'date') ws.getColumn(ci).numFmt = 'dd-mmm-yyyy';
+  // the drop-down lists: clients from the client master, email addresses from the employee directory
+  const names = clientNames(); const emails = directoryEmails(); const lists = wb.addWorksheet('Lists'); lists.columns = [{ header: 'Clients (client master)', width: 36 }, { header: 'Email addresses (employee directory)', width: 36 }];
+  lists.getRow(1).font = { bold: true }; for (let i = 0; i < Math.max(names.length, emails.length); i++) lists.addRow([names[i] ? safeCell(names[i]) : null, emails[i] ? safeCell(emails[i]) : null]);
+  const listRef = (col: string, n: number) => `Lists!$${col}$2:$${col}$${Math.max(n + 1, 2)}`;
+  const isDateCol = (c: Col) => c.kind === 'date' || c.field?.kind === 'date';
+  cols.forEach((c, i) => { const ci = lead.length + 1 + i; if (isDateCol(c)) ws.getColumn(ci).numFmt = 'dd-mmm-yyyy';
     for (let r = 2; r <= people.length + 1; r++) { const cell = ws.getCell(r, ci);
       if (c.kind === 'status') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [ST_LIST], showErrorMessage: true, errorTitle: 'Status', error: 'Choose Not recorded, Pending, Done or Not applicable.' };
-      else if (c.kind === 'date') cell.dataValidation = { type: 'date', operator: 'greaterThan', allowBlank: true, formulae: [new Date(Date.UTC(2000, 0, 1))], showErrorMessage: true, errorTitle: 'Date', error: 'Enter a real date such as 05-Jan-2026.' };
-      else if (c.field!.kind === 'check') cell.dataValidation = { type: 'list', allowBlank: true, formulae: ['"Yes,No"'], showErrorMessage: true, errorTitle: 'Tick', error: 'Choose Yes or No, or leave blank.' };
+      else if (isDateCol(c)) cell.dataValidation = { type: 'date', operator: 'greaterThan', allowBlank: true, formulae: [new Date(Date.UTC(2000, 0, 1))], showErrorMessage: true, errorTitle: 'Date', error: 'Enter a real date such as 05-Jan-2026.' };
+      else if (c.field!.kind === 'email') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [listRef('B', emails.length)], showErrorMessage: true, errorTitle: c.field!.label, error: 'Choose an address from the employee directory.' };
+      else if (c.field!.kind === 'clients') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [listRef('A', names.length)], showErrorMessage: false }; // several names may be typed, separated by ;
       else if (c.field!.kind === 'select') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [`"${c.field!.options!.join(',')}"`], showErrorMessage: true, errorTitle: c.field!.label, error: `Choose one of: ${c.field!.options!.join(', ')}.` }; } });
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: lead.length + cols.length } };
   // summary: live formulas over the Set-up sheet (the cached results are what the formulas give today)
@@ -71,8 +80,8 @@ async function workbookFor(req: any, only?: string): Promise<Buffer> {
     ['What this is', `One row per current employee. For each item (${items.map((d) => d.label).join(', ')}) there is a Status, the Date access given, and the details the sheet records. The file is pre-filled with what is saved now.`],
     ['Reference columns', 'Employee code, Name, Joining date and BGV status are for reference. The code is how a row is matched; the others are ignored on upload. BGV is never changed by an upload and no BGV content is in this file.'],
     ['Status values', 'Not recorded, Pending, Done, Not applicable. A saved sheet cannot be set back to Not recorded (choose Pending or Not applicable).'],
-    ['Date access given', 'A real Excel date or text such as 05-Jan-2026 (also 2026-01-05). Only with status Done. It cannot be in the future or before the joining date. Done needs a date, unless you tick the option on the upload page to record it as "not recorded".'],
-    ['Tick columns', 'Yes or No (or blank).'], ['Blank cells', "A blank cell leaves the saved value as it is. To clear a detail, edit it on the person's sheet page."],
+    ['Date access given / Configuration date', 'A real Excel date or text such as 05-Jan-2026 (also 2026-01-05). Only with status Done. It cannot be in the future or before the joining date. Done needs a date, unless you tick the option on the upload page to record it as "not recorded".'], ['Email request date', 'A real date, not in the future.'],
+    ['Clients, projects, folders', 'Names from the client master (see the Lists sheet). Pick one from the drop-down, or type several separated by a semicolon (;).'], ['Email and account columns', "Start as the person's work email from the employee directory. Unchanged, they do not create a sheet by themselves."], ['Blank cells', "A blank cell leaves the saved value as it is. To clear a detail, edit it on the person's sheet page."],
     ['Never put here', 'Passwords, one-time codes or PINs. Cells that look like one are refused and named in the preview.'],
     ['Text cells', 'Text is limited to the length allowed on each sheet page. Cells with formulas are refused: type the value instead. Do not rename the header row or move column A.'],
     ['Uploading', 'HR only, under Onboarding & tasks, Upload Excel. You see a preview of every change and every skipped cell first; nothing is saved until you confirm. A database backup is taken before saving.'],
@@ -131,25 +140,31 @@ function check(rows: Row[], blankDateOk: boolean): Checked {
         if (!dateIso) probs.push(`${dc.header}: "${textOf(cell(dc)).slice(0, 30)}" is not a valid date (use a date or dd-mmm-yyyy)`);
         else if (dateIso > today()) probs.push(`${dc.header}: ${fmtDate(dateIso)} is in the future`);
         else if (e.join_date && dateIso < e.join_date) probs.push(`${dc.header}: ${fmtDate(dateIso)} is before the joining date (${fmtDate(e.join_date)})`); }
-      const set: Record<string, string> = {}; const fields: Change['fields'] = [];
+      const set: Record<string, string> = {}; const fields: Change['fields'] = []; const untouched = new Set<Col>(); // email / account cells still showing the default
       for (const c of cols.filter((x) => x.kind === 'field' && given.includes(x))) {
         const f = c.field!; const t = textOf(cell(c)); let v: string | null = null;
-        if (f.kind === 'check') { const k = t.toLowerCase(); v = ['yes', 'y', 'true', '1', 'x', '✓'].includes(k) ? '1' : ['no', 'n', 'false', '0'].includes(k) ? '' : null; if (v === null) probs.push(`${c.header}: "${t.slice(0, 20)}" is not Yes or No`); }
+        const had = cur.data[f.key] ?? '';
+        if (f.kind !== 'date' && looksSecret(f.key, t)) probs.push(`${c.header}: looks like a password or a one-time code. Never record those; this cell was refused`);
+        else if (f.kind === 'date') { const x = cell(c).v; const dt = parseDate(x instanceof Date || typeof x === 'number' ? x : t); if (!dt) probs.push(`${c.header}: "${t.slice(0, 30)}" is not a valid date (use a date or dd-mmm-yyyy)`); else if (dt > today()) probs.push(`${c.header}: ${fmtDate(dt)} is in the future`); else v = dt; }
+        else if (f.kind === 'clients') { const known = new Map([...clientNames(), ...splitList(had)].map((n) => [n.toLowerCase(), n])); const want = splitList(t); const bad = want.filter((x) => !known.has(x.toLowerCase()));
+          if (bad.length) probs.push(`${c.header}: "${bad[0].slice(0, 40)}" is not in the client master`); else v = [...new Set(want.map((x) => known.get(x.toLowerCase())!))].join('; '); }
+        else if (f.kind === 'email') { const x = t === had ? had : directoryEmails().find((m) => m.toLowerCase() === t.toLowerCase()); if (!x) probs.push(`${c.header}: "${t.slice(0, 40)}" is not an address in the employee directory`); else v = x; }
         else if (f.kind === 'select') { const o = f.options!.find((x) => x.toLowerCase() === t.toLowerCase()); if (!o) probs.push(`${c.header}: "${t.slice(0, 30)}" is not one of ${f.options!.join(', ')}`); else v = o; }
         else if (t.length > (f.max ?? 300)) probs.push(`${c.header}: ${t.length} characters; the limit is ${f.max ?? 300}`);
-        else if (looksSecret(f.key, t)) probs.push(`${c.header}: looks like a password or a one-time code. Never record those; this cell was refused`);
         else v = t;
-        if (v !== null && v !== (cur.data[f.key] ?? '')) { set[f.key] = v; fields.push({ label: f.label, old: cur.data[f.key] ?? '', new: v }); }
+        if (v !== null && !had && v && v.toLowerCase() === defaultOf(f, e).toLowerCase()) untouched.add(c);
+        if (v !== null && v !== had) { set[f.key] = v; fields.push({ label: f.label, old: had, new: v }); }
       }
       let status: SheetStatus = parsed && parsed !== 'not_recorded' ? parsed : cur.status;
-      const anyInput = (parsed && parsed !== 'not_recorded') || dateIso || cols.some((c) => c.kind === 'field' && given.includes(c));
+      const anyInput = (parsed && parsed !== 'not_recorded') || dateIso || cols.some((c) => c.kind === 'field' && given.includes(c) && !untouched.has(c));
       if (!anyInput && !probs.length) continue; if (status === 'not_recorded') status = 'pending';
       if (dateIso && status !== 'done') probs.push(`${dc!.header}: a date goes with status Done`);
       let done_on: string | null = null;
       if (status === 'done') { done_on = dateIso ?? (cur.status === 'done' ? cur.done_on : null);
         if (!done_on && cur.status !== 'done' && !blankDateOk && !probs.length) probs.push(`${sc ? sc.header : `${d.label} – Status`}: Done needs a date (or tick the option to record it as "not recorded")`); }
       if (probs.length) { for (const p of probs) out.skips.push({ line: r.line, code: r.code, where: `${d.label} (item skipped for ${fullName(e)})`, reason: p }); continue; }
-      if (status === cur.status && done_on === cur.done_on && !fields.length) { out.unchanged++; continue; }
+      const onlyDefaults = fields.every((x) => [...untouched].some((c) => c.field!.label === x.label)); // the pre-filled email / account is not a change on its own
+      if (status === cur.status && done_on === cur.done_on && onlyDefaults) { out.unchanged++; continue; }
       const c = linkedCase(e.id); const t = c && c.status === 'open' ? itemTask(c.id, d.key) : null;
       const oos = !!t && (t.status !== SHEET_TO_TASK[status] || (status === 'done' && !!done_on && t.done_on !== done_on));
       out.changes.push({ eid: e.id, code: e.code, name: fullName(e), key: d.key, label: d.label, status: { old: cur.status, new: status }, done_on: { old: cur.done_on, new: done_on }, set, fields, outOfStep: oos });
@@ -167,7 +182,7 @@ const st = (s: SheetStatus) => STATUS_LABEL[s];
 
 setupBulkRouter.get('/onboarding/setup/import', needPerm('onboarding.manage'), (req, res) => {
   res.send(render(req, 'Upload joining set-up from Excel', html`<div class="card"><ol><li><a class="btn" href="/onboarding/setup.xlsx">Download template / current data (Excel)</a>: one row per current employee, pre-filled with what is saved.</li>
-  <li>Edit the Status, Date access given and detail columns on the <b>Set-up</b> sheet. A blank cell keeps the saved value. Do not change column A or the header row. Never type passwords or one-time codes.</li>
+  <li>Edit the Status, date and detail columns on the <b>Set-up</b> sheet. A blank cell keeps the saved value. Do not change column A or the header row. Never type passwords or one-time codes.</li>
   <li>Upload it here. You see every change and every skipped cell first; nothing is saved until you confirm, and a backup is taken before saving.</li></ol>
   ${form(req.sess!.csrf, '/onboarding/setup/import/preview', html`<label class="f"><span>Excel file (.xlsx, up to 5 MB, ${MAX_ROWS} people) <b class="req">*</b></span><input type="file" name="file" accept=".xlsx" required></label>
     <label class="chk"><input type="checkbox" name="blank_dates" value="1"> Status Done with no date: accept it and record the date as "not recorded" (otherwise such items are skipped)</label>${button('Preview', 'primary')}`, { multipart: true })}

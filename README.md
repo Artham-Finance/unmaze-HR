@@ -68,6 +68,8 @@ Six joining items have an input sheet: **BGV** (opens the BGV form), **Email acc
 
 - **Lists:** each sheet's page (`/onboarding/sheets/<item>`) lists every current employee for HR, a manager's direct reports (and themselves) for a manager, and only themselves for an employee: *Employee, Joining date (the checklist's anchor date if there is one, otherwise the date of joining), Status, Date access given, Recorded*, and an Open / View sheet link.
 - **Filling in:** HR opens any person's sheet and records the account details, an independent **status** (not recorded / pending / done / not applicable) and the **date access was given**. The date cannot be in the future or before the employee's joining date; HR can back-date and change it at any time. Everyone else can only view (employee, manager, task assignee). Sheets hold work-account details only: never passwords or one-time codes.
+- **Fields:** each sheet shows the employee code, name, joining date and BGV status (Done / Pending / Not recorded / Not applicable) for reference. *Email access:* email address created (picked from the employee directory), two-step verification (Yes / No), remarks. *Unmaze, Basecamp and Dropbox:* email request date, date access given, account (starts as the work email) and remarks, plus role level 1 to 6 (Unmaze), and clients picked from the client master (all three) and Restricted / Admin (Dropbox). *System access:* status, configuration date, remarks.
+- **Printed BGV report:** once a BGV form is filled, HR gets a printer icon on the BGV page (and in the BGV list once submitted). It opens the report laid out as the company template, with **Print / Save as PDF**. It prints no ID numbers, address or phone numbers, is marked *Draft* until the BGV is completed, and leaves the signature to be signed by hand.
 - **Picker:** Onboarding & tasks has an employee picker (HR: everyone; a manager: their reports) showing the person's six sheets with status, date and a summary, whether or not they have a checklist. The same table is on the employee profile and in the personal-data export (`joining_setup_sheets`).
 - **Checklist link:** when the person has an onboarding checklist, its matching task is linked to the same sheet (the old `/onboarding/tasks/<id>/sheet` link opens it). A task action (done, reopened, skipped, date edited) updates the sheet automatically; a sheet change is *offered* to HR on the sheet page ("Make the task match this sheet") and applied only when HR confirms, so the two never disagree and nothing changes silently. Cancelled checklists are not linked.
 - **Audit:** `setup.sheet_saved` lists the fields changed (not their values) and the old and new status and date; `setup.status_synced` (task to sheet) and `setup.task_matched` (sheet to task) record the other direction.
@@ -125,6 +127,27 @@ HR ▸ *HR record checklist* shows the same mapping with live record counts.
 | Disciplinary tracker, List of absconding emp | HR records ▸ Conduct records |
 | IT Escalation Matrix | Information security ▸ IT escalation matrix |
 | Job Description | HR records ▸ Job descriptions |
+
+## Client operations (OPS tab)
+
+The app has two entry tabs: **Human Resources (HR)** and **Client Operations (OPS)**. OPS is open to managers and HR only and holds
+the weekly meeting tracker (one client at a time in tabs, stored week by week), the client master, clients & staffing, MSME customer
+data, access matrices (Unmaze App, Basecamp, Dropbox), MFA status, and an overview that flags access still held on exited clients or by leavers.
+
+**Client master** holds, per client: name, Unmaze URL, partner in charge, team, delivery head (filled in from the team), project lead,
+category (A/B/C), type of services, monthly fees, MSME (yes/no) and MSME number. The drop-down choices are edited on that page. **Download Excel** gives those columns plus a "Fees summary" sheet with live
+totals; **Bulk upload from Excel** matches clients by name, previews every change, keeps saved values where a cell is blank, and takes a
+database backup before saving.
+
+Load or refresh it from the "Client Operations - Database" workbook (a database backup is written first; re-running replaces app edits
+with what the workbook says):
+
+```bash
+npm run import:ops -- "C:/path/Client Operations - Database.xlsx"
+```
+
+Names in the workbook that differ from the app (nicknames, short client names) go in `data/ops-aliases.json` (not in git):
+`{"clients": {"Short": "Name in app"}, "people": {"Nickname": "First Last"}}`.
 
 ## Modules
 

@@ -6,7 +6,7 @@ const EMPLOYEE = [
   'dir.view', 'org.view', 'profile.self', 'leave.apply', 'attendance.self', 'appraisal.self', 'policy.view', 'training.self', 'skills.self',
   'incident.report', 'tasks.own', 'holiday.view', 'isms.docs.view',
 ];
-const MANAGER = [...EMPLOYEE, 'leave.approve', 'attendance.approve', 'appraisal.review', 'skills.assess', 'team.view', 'training.team', 'clients.view'];
+const MANAGER = [...EMPLOYEE, 'leave.approve', 'attendance.approve', 'appraisal.review', 'skills.assess', 'team.view', 'training.team', 'clients.view', 'ops.view', 'ops.manage'];
 const HR = [...MANAGER,
   'employee.manage', 'employee.view_personal', 'leave.admin', 'holiday.manage', 'attendance.admin', 'onboarding.manage', 'appraisal.admin',
   'policy.manage', 'training.manage', 'skills.admin', 'isms.manage', 'audit.view', 'access.review', 'retention.manage', 'jml.manage', 'report.export', 'hrops.manage',

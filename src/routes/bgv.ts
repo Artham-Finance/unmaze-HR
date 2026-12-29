@@ -16,6 +16,7 @@ import { fullName, doneDateError, maybeCompleteCase } from '../lib.ts';
 import { safeName, validateUpload } from '../uploads.ts';
 import { today, iso, isDate } from '../clock.ts';
 import type { Raw } from '../views.ts';
+import { bgvReportPage } from '../bgvreport.ts';
 
 export const bgvRouter = Router();
 const CLS = 'Confidential';
@@ -105,6 +106,12 @@ function access(req: any, res: any): { emp: any; hr: boolean; own: boolean } | n
 const recordOf = (empId: number) => get<any>('SELECT * FROM bgv_records WHERE employee_id = ?', empId);
 const editableByEmployee = (r: any) => !r || r.status === 'draft' || r.status === 'correction';
 export function bgvStatusOf(empId: number): { status: string; label: string } { const r = get<any>('SELECT status FROM bgv_records WHERE employee_id = ?', empId); const s = r?.status ?? 'none'; return { status: s, label: STATUS_LABEL[s] }; }
+/** The short reference status shown on the joining set-up sheets: from the BGV record, else from the onboarding checklist's BGV task. */
+export function bgvRef(empId: number): 'Done' | 'Pending' | 'Not applicable' | 'Not recorded' {
+  const s = bgvStatusOf(empId).status; if (s === 'complete') return 'Done'; if (s !== 'none') return 'Pending';
+  const t = get<any>("SELECT t.status FROM checklist_tasks t JOIN checklist_cases c ON c.id = t.case_id WHERE c.employee_id = ? AND c.kind = 'onboarding' AND c.status != 'cancelled' AND lower(t.title) LIKE 'bgv%' ORDER BY c.id DESC, t.id LIMIT 1", empId);
+  return t ? (t.status === 'done' ? 'Done' : t.status === 'skipped' ? 'Not applicable' : 'Pending') : 'Not recorded';
+}
 const stBadge = (s: string) => badge(STATUS_LABEL[s] ?? s, s === 'complete' ? 'ok' : s === 'correction' ? 'bad' : s === 'submitted' ? 'warn' : 'muted');
 const chkBadge = (s: string) => badge(ST_LABEL[s] ?? s, s === 'verified' ? 'ok' : s === 'not_verified' ? 'bad' : s === 'na' ? 'muted' : 'warn');
 
@@ -169,6 +176,19 @@ function taskOffer(req: any, r: any, t: any): Raw {
 /** Pending "BGV report" compliance tasks on open checklists of this employee. */
 const bgvTasks = (empId: number) => all<any>("SELECT t.id, t.title, c.id case_id FROM checklist_tasks t JOIN checklist_cases c ON c.id = t.case_id WHERE c.employee_id = ? AND c.status = 'open' AND t.status = 'pending' AND t.category = 'Compliance' AND lower(t.title) LIKE 'bgv%' ORDER BY t.id", empId);
 
+/* ---------- the printed report ---------- */
+/** The report can be printed once the form is filled: submitted, being corrected or complete, or (HR-entered) identity and address are in. */
+const filled = (r: any): boolean => { if (!r) return false; if (r.status !== 'draft') return true; const d = readData(r); return !!(d.id_type && d.address); };
+const PRINTER = raw('<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6M7 18H4v-7a2 2 0 012-2h12a2 2 0 012 2v7h-3M7 14h10v7H7z"/></svg>');
+const printLink = (empId: number, text: string): Raw => html`<a class="btn" href="/bgv/${empId}/report" title="Print the BGV report" aria-label="Print the BGV report">${PRINTER}${text}</a>`;
+bgvRouter.get('/bgv/:id/report', needPerm('profile.self'), (req, res) => {
+  const h = hrOnly(req, res); if (!h) return; const { emp, r } = h; const page = `/bgv/${emp.id}`;
+  if (!filled(r)) return back(req, res, page, 'The report can be printed once the BGV form is filled in.', 'err');
+  const d = readData(r), rv = readReview(r); const by = r.verified_by && r.status === 'complete' ? get<any>('SELECT first_name, last_name FROM employees WHERE id = ?', r.verified_by) : null;
+  audit(req, 'bgv.report_opened', 'bgv', r.id, { employee: emp.id, status: r.status });
+  res.send(bgvReportPage({ name: fullName(emp), position: r.position ?? '', verificationDate: r.verification_date, data: d, review: rv, checks: checksOf(d, rv), recommendation: r.recommendation, verifiedBy: by ? fullName(by) : '', complete: r.status === 'complete', back: page }));
+});
+
 /* ---------- pages ---------- */
 bgvRouter.get('/bgv', needPerm('profile.self'), (req, res) => {
   const u = req.user!; if (!isHR(u)) return res.redirect(`/bgv/${u.id}`);
@@ -177,7 +197,7 @@ bgvRouter.get('/bgv', needPerm('profile.self'), (req, res) => {
   audit(req, 'bgv.queue_viewed', 'bgv', null, { rows: rows.length });
   res.send(render(req, 'Background verification', html`<div class="card"><p>${(['none', 'draft', 'submitted', 'correction', 'complete'] as const).map((s) => html`<span class="badge muted">${STATUS_LABEL[s]}: ${count(s)}</span> `)}</p>
   ${table(['Employee', 'Designation', 'Status', 'Checks', 'Recommendation', 'Submitted', 'Completed', ''], rows.map((r) => { const c = r.checks ? JSON.parse(r.checks) : null; const n = (k: string) => (c ? CHECK_NAMES.filter((x) => c[x] === k).length : 0);
-    return [fullName(r), r.designation ?? '—', stBadge(r.status ?? 'none'), c ? `${n('verified')} verified · ${n('pending')} pending · ${n('not_verified')} not verified` : '—', r.recommendation ? REC_LABEL[r.recommendation] : '—', r.submitted_at ? fmtDate(r.submitted_at.slice(0, 10)) : '—', r.completed_at ? fmtDate(r.completed_at.slice(0, 10)) : '—', html`<a href="/bgv/${r.id}">Open</a>`]; }))}
+    return [fullName(r), r.designation ?? '—', stBadge(r.status ?? 'none'), c ? `${n('verified')} verified · ${n('pending')} pending · ${n('not_verified')} not verified` : '—', r.recommendation ? REC_LABEL[r.recommendation] : '—', r.submitted_at ? fmtDate(r.submitted_at.slice(0, 10)) : '—', r.completed_at ? fmtDate(r.completed_at.slice(0, 10)) : '—', html`<a href="/bgv/${r.id}">Open</a>${r.status && r.status !== 'draft' ? html` ${printLink(r.id, '')}` : ''}`]; }))}
   <p class="muted small">Identity numbers are never stored in full, and none are shown in this list. Opening a record is recorded in the audit log.</p></div>`, { classification: CLS }));
 });
 
@@ -189,7 +209,7 @@ bgvRouter.get('/bgv/:id', needPerm('profile.self'), (req, res) => {
   const status = r?.status ?? 'none'; const tasks = a.hr ? bgvTasks(a.emp.id) : [];
   const upload = (canEmp || a.hr) ? form(req.sess!.csrf, `/bgv/${a.emp.id}/files`, html`<div class="grid3"><label class="f"><span>Document type</span><select name="doc_type">${DOC_TYPES.map((t) => html`<option>${t}</option>`)}</select></label>${fld('description', 'Description (optional)', '', { attrs: 'maxlength="120"' })}<label class="f"><span>File (pdf, png, jpg; max 10 MB)</span><input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg" required></label></div>${button('Attach')}`, { multipart: true }) : '';
   res.send(render(req, `Background verification: ${fullName(a.emp)}`, html`
-  <div class="card"><p>${stBadge(status)} ${r?.consent_at ? html`<span class="muted small">Consent and declaration (${r.consent_version}) given ${fmtTs(r.consent_at)}</span>` : ''}</p>
+  <div class="card">${a.hr && filled(r) ? html`<div class="printbar">${printLink(a.emp.id, ' Print report')}</div>` : ''}<p>${stBadge(status)} ${r?.consent_at ? html`<span class="muted small">Consent and declaration (${r.consent_version}) given ${fmtTs(r.consent_at)}</span>` : ''}</p>
   ${status === 'correction' && r.correction_note ? html`<div class="flash err"><b>HR asked for a correction:</b> ${r.correction_note}</div>` : ''}
   ${a.own && !a.hr && status === 'complete' ? html`<p>Your background verification is complete. Thank you.</p>` : ''}
   ${a.own && status === 'submitted' && !a.hr ? html`<p>Your form is with HR for verification. You can no longer edit it; HR will contact you if anything needs correcting.</p>` : ''}

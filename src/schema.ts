@@ -161,6 +161,22 @@ CREATE TABLE IF NOT EXISTS clients (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT
 CREATE TABLE IF NOT EXISTS client_staff (id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, employee_id INTEGER REFERENCES employees(id) ON DELETE CASCADE,
   resource TEXT, assigned INTEGER NOT NULL DEFAULT 0, access_level INTEGER, access_granted INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_client_staff ON client_staff(client_id, COALESCE(employee_id, 0), COALESCE(resource, ''));
+-- Client operations (OPS)
+CREATE TABLE IF NOT EXISTS ops_fields (kind TEXT NOT NULL, key TEXT NOT NULL, grp TEXT NOT NULL, label TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, key));
+CREATE TABLE IF NOT EXISTS ops_client (client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE, doe TEXT, checks TEXT NOT NULL DEFAULT '{}', remarks TEXT);
+CREATE TABLE IF NOT EXISTS ops_client_master (client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE, contact_person TEXT, partner TEXT, delivery_head TEXT, project_lead TEXT, accounting_support TEXT, category TEXT, service_type TEXT, fees REAL, msme TEXT, msme_number TEXT);
+CREATE TABLE IF NOT EXISTS ops_choices (kind TEXT NOT NULL, value TEXT NOT NULL, head TEXT, sort INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, value));
+CREATE TABLE IF NOT EXISTS ops_notes (key TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ops_msme (id INTEGER PRIMARY KEY, legal_name TEXT UNIQUE NOT NULL COLLATE NOCASE, msme TEXT, enterprise_type TEXT, udyam_no TEXT, cert_copy TEXT);
+CREATE TABLE IF NOT EXISTS ops_weekly (client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, week TEXT NOT NULL, metric TEXT NOT NULL, value TEXT NOT NULL,
+  updated_by INTEGER REFERENCES employees(id), updated_at TEXT, PRIMARY KEY (client_id, week, metric));
+CREATE TABLE IF NOT EXISTS ops_fixed (client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, metric TEXT NOT NULL, value TEXT NOT NULL,
+  updated_by INTEGER REFERENCES employees(id), updated_at TEXT, PRIMARY KEY (client_id, metric));
+CREATE TABLE IF NOT EXISTS ops_mfa_person (id INTEGER PRIMARY KEY, person TEXT UNIQUE NOT NULL, employee_id INTEGER REFERENCES employees(id) ON DELETE CASCADE, sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ops_mfa (person_id INTEGER NOT NULL REFERENCES ops_mfa_person(id) ON DELETE CASCADE, system TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY (person_id, system));
+CREATE TABLE IF NOT EXISTS ops_access_col (id INTEGER PRIMARY KEY, system TEXT NOT NULL, person TEXT NOT NULL, employee_id INTEGER REFERENCES employees(id) ON DELETE CASCADE, sort INTEGER NOT NULL DEFAULT 0, UNIQUE (system, person));
+CREATE TABLE IF NOT EXISTS ops_access_row (id INTEGER PRIMARY KEY, system TEXT NOT NULL, item TEXT NOT NULL, team TEXT, client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL, sort INTEGER NOT NULL DEFAULT 0, UNIQUE (system, item));
+CREATE TABLE IF NOT EXISTS ops_access_cell (row_id INTEGER NOT NULL REFERENCES ops_access_row(id) ON DELETE CASCADE, col_id INTEGER NOT NULL REFERENCES ops_access_col(id) ON DELETE CASCADE, value TEXT NOT NULL, PRIMARY KEY (row_id, col_id));
 CREATE TABLE IF NOT EXISTS training_feedback (id INTEGER PRIMARY KEY, training_id INTEGER REFERENCES trainings(id) ON DELETE SET NULL, employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL,
   respondent TEXT, submitted_at TEXT, ratings TEXT NOT NULL, comments TEXT);
 CREATE TABLE IF NOT EXISTS training_feedback_status (training_id INTEGER NOT NULL REFERENCES trainings(id) ON DELETE CASCADE, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, status TEXT NOT NULL, PRIMARY KEY (training_id, employee_id));

@@ -92,6 +92,7 @@ export function anonymise(empId: number) {
   for (const f of all('SELECT cert_file_path FROM training_attendees WHERE employee_id = ? AND cert_file_path IS NOT NULL', empId)) secureDeleteFile(f.cert_file_path);
   run('UPDATE training_attendees SET cert_file_path = NULL, cert_file_name = NULL WHERE employee_id = ?', empId);
   purgeBgv(empId);
+  run('DELETE FROM ops_access_col WHERE employee_id = ?', empId); run('DELETE FROM ops_mfa_person WHERE employee_id = ?', empId); // the workbook's name for a leaver goes with their access records
   run("UPDATE employee_setup SET data = '{}' WHERE employee_id = ?", empId); // work-account details of a leaver (email address, device ...) are not kept; status and dates stay
 }
 export { SYSTEM };

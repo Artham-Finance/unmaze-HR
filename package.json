@@ -25,7 +25,9 @@
     "import:appraisal": "node --disable-warning=ExperimentalWarning --import tsx scripts/import-appraisal.ts",
     "import:emails": "node --disable-warning=ExperimentalWarning --import tsx scripts/import-emails.ts",
     "remove:employees": "node --disable-warning=ExperimentalWarning --import tsx scripts/remove-employees.ts",
-    "cancel:checklist": "node --disable-warning=ExperimentalWarning --import tsx scripts/cancel-checklist.ts"
+    "cancel:checklist": "node --disable-warning=ExperimentalWarning --import tsx scripts/cancel-checklist.ts",
+    "import:ops": "node --disable-warning=ExperimentalWarning --import tsx scripts/import-client-ops.ts",
+    "reset:password": "node --disable-warning=ExperimentalWarning --import tsx scripts/reset-password.ts"
   },
   "dependencies": {
     "exceljs": "^4.4.0",

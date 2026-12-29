@@ -23,7 +23,7 @@ export const statusBadge = (s: string) => {
 };
 export const classBadge = (c: string) => html`<span class="badge cls cls-${c.toLowerCase()}" title="Data classification">${c}</span>`;
 
-export function table(headers: string[], rows: unknown[][], opts: { empty?: string; cls?: string } = {}): Raw {
+export function table(headers: unknown[], rows: unknown[][], opts: { empty?: string; cls?: string } = {}): Raw {
   if (!rows.length) return html`<p class="muted">${opts.empty ?? 'Nothing to show.'}</p>`;
   return html`<div class="tablewrap"><table class="${opts.cls ?? ''}"><thead><tr>${headers.map((h) => html`<th>${h}</th>`)}</tr></thead>
   <tbody>${rows.map((r) => html`<tr>${r.map((c) => html`<td>${c}</td>`)}</tr>`)}</tbody></table></div>`;
