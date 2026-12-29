@@ -1,4 +1,4 @@
-// Client Operations (OPS): overview, weekly meeting tracker, MSME register, access matrices and MFA status. The client master is in opsclients.ts.
+// Client Operations (OPS): overview, weekly meeting tracker, access matrices and MFA status. The client master is in opsclients.ts.
 // Seeded from the "Client Operations - Database" workbook (scripts/import-client-ops.ts). Managers and HR only.
 import { Router, type Request } from 'express';
 import { all, get, run, tx } from '../db.ts';
@@ -44,7 +44,7 @@ opsRouter.get('/ops', view, (req, res) => {
   res.send(render(req, 'Client operations', html`
   <div class="tiles">${tile('/ops/clients', live.length, 'Active clients')}${tile('/ops/weekly', `${filled} / ${live.length}`, `Weekly updates, week of ${fmtDate(week)}`, filled < live.length ? 'warn' : 'ok')}
   ${tile('/ops/access', byItem.size, 'Access to remove', byItem.size ? 'bad' : 'ok')}
-  ${tile('/ops/mfa', mfa.length, 'People without MFA everywhere', mfa.length ? 'warn' : 'ok')}${tile('/ops/msme', certs.length, 'MSME certificates missing', certs.length ? 'warn' : 'ok')}</div>
+  ${tile('/ops/mfa', mfa.length, 'People without MFA everywhere', mfa.length ? 'warn' : 'ok')}${tile('/ops/clients#msme', certs.length, 'MSME certificates missing', certs.length ? 'warn' : 'ok')}</div>
   <div class="card"><h2>Access to remove <small class="muted">exited clients and leavers</small></h2>
   ${table(['Why', 'System', 'Client / project', 'Still has access'], [...byItem.values()].map((g) => [g.why, SYSTEMS[g.system as System], g.item, g.who.join(', ')]), { empty: 'Nothing to remove.' })}</div>
   <div class="card"><h2>Active clients by team</h2>${table(['Team', 'Clients'], [...new Set(live.map((c) => c.team || 'Unassigned'))].sort().map((t) => [t, live.filter((c) => (c.team || 'Unassigned') === t).map((c) => c.name).join(', ')]), { empty: 'No clients yet.' })}</div>`, C));
@@ -170,28 +170,8 @@ opsRouter.post('/ops/weekly/:id', manage, (req, res) => {
   back(req, res, `/ops/weekly/${c.id}?week=${week}&tab=${tab}`, changed ? `${c.name}: ${changed} item(s) saved.` : 'Nothing changed.');
 });
 
-/* ---------- MSME customer data ---------- */
-const msmeForm = (r: any) => html`<div class="grid3">${input('legal_name', 'Customer name (as registered)', r.legal_name ?? '', { required: true })}${input('msme', 'MSME (MSME / No / NA)', r.msme ?? '')}
-  ${input('enterprise_type', 'Type of enterprise', r.enterprise_type ?? '')}${input('udyam_no', 'MSME registration (Udyam) no.', r.udyam_no ?? '')}${input('cert_copy', 'Certificate copy available', r.cert_copy ?? '')}</div>`;
-opsRouter.get('/ops/msme', view, (req, res) => {
-  const rows = all('SELECT * FROM ops_msme ORDER BY legal_name COLLATE NOCASE');
-  const edit = rows.find((r) => r.id === I(req.query.edit));
-  res.send(render(req, 'MSME customer data', html`
-  ${edit ? html`<div class="card"><h2>Edit ${edit.legal_name}</h2>${form(csrf(req), '/ops/msme', html`<input type="hidden" name="id" value="${edit.id}">${msmeForm(edit)}${button('Save', 'primary')} <a href="/ops/msme">Cancel</a>`)}</div>` : ''}
-  ${table(['Customer', 'MSME', 'Type', 'Registration no.', 'Certificate copy', ''], rows.map((r) => [r.legal_name, r.msme || '—', r.enterprise_type || '—', r.udyam_no || '—',
-    String(r.msme).toUpperCase() === 'MSME' && String(r.cert_copy).toLowerCase() !== 'yes' ? badge(r.cert_copy || 'missing', 'warn') : r.cert_copy || '—', html`<a href="/ops/msme?edit=${r.id}">Edit</a>`]), { empty: 'No customers recorded.' })}
-  <div class="card"><h2>Add a customer</h2>${form(csrf(req), '/ops/msme', html`${msmeForm({})}${button('Add', 'primary')}`)}</div>`, C));
-});
-opsRouter.post('/ops/msme', manage, (req, res) => {
-  const b = body(req), id = I(b.id), name = S(b.legal_name, 160);
-  if (!name) return back(req, res, '/ops/msme', 'Customer name is required.', 'err');
-  if (get('SELECT 1 FROM ops_msme WHERE legal_name = ? COLLATE NOCASE AND id != ?', name, id ?? 0)) return back(req, res, '/ops/msme', 'That customer is already listed.', 'err');
-  const v = [name, S(b.msme, 20), S(b.enterprise_type, 30), S(b.udyam_no, 40), S(b.cert_copy, 20)];
-  let row = id;
-  if (id) { if (!run('UPDATE ops_msme SET legal_name = ?, msme = ?, enterprise_type = ?, udyam_no = ?, cert_copy = ? WHERE id = ?', ...v, id).changes) return notFound(req, res); }
-  else row = run('INSERT INTO ops_msme (legal_name, msme, enterprise_type, udyam_no, cert_copy) VALUES (?,?,?,?,?)', ...v).id;
-  audit(req, 'ops.msme_saved', 'ops_msme', row); back(req, res, '/ops/msme', 'Saved.');
-});
+// The MSME register is part of the client master now; old bookmarks land there.
+opsRouter.get('/ops/msme', view, (_req, res) => res.redirect(303, '/ops/clients#msme'));
 
 /* ---------- access matrices ---------- */
 const systemOf = (v: unknown): System => (typeof v === 'string' && Object.hasOwn(SYSTEMS, v) ? (v as System) : 'unmaze');

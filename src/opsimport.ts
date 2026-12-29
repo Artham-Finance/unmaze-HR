@@ -2,6 +2,7 @@
 // in this source file: names come from the workbook, and nicknames are resolved by data/ops-aliases.json (not in git).
 import type { Workbook, Worksheet, Cell } from 'exceljs';
 import { all, get, run, tx } from './db.ts';
+import { matchClientForEntity } from './msme.ts';
 
 export interface Aliases { clients?: Record<string, string>; people?: Record<string, string> }
 export const norm = (s: unknown) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -42,6 +43,18 @@ export function syncStaffLevel(clientId: number | null, employeeId: number | nul
   const ex = get<{ id: number }>('SELECT id FROM client_staff WHERE client_id = ? AND employee_id = ?', clientId, employeeId);
   if (ex) run('UPDATE client_staff SET access_level = ?, access_granted = ? WHERE id = ?', level, level === null ? 0 : 1, ex.id);
   else if (level !== null) run('INSERT INTO client_staff (client_id, employee_id, assigned, access_level, access_granted) VALUES (?,?,0,?,1)', clientId, employeeId, level);
+}
+
+/** The other direction: a level chosen on Clients & staffing is shown in the Unmaze App matrix, when the client has a row there. */
+export function syncMatrixLevel(clientId: number, employeeId: number, person: string, level: number | null) {
+  const row = get<{ id: number }>("SELECT id FROM ops_access_row WHERE system = 'unmaze' AND client_id = ?", clientId);
+  if (!row) return;
+  let col = get<{ id: number }>("SELECT id FROM ops_access_col WHERE system = 'unmaze' AND employee_id = ?", employeeId)?.id;
+  if (!col) {
+    if (level === null || get("SELECT 1 FROM ops_access_col WHERE system = 'unmaze' AND person = ?", person)) return;
+    col = run("INSERT INTO ops_access_col (system, person, employee_id, sort) VALUES ('unmaze', ?, ?, (SELECT COALESCE(MAX(sort),0)+1 FROM ops_access_col WHERE system = 'unmaze'))", person, employeeId).id;
+  }
+  run('INSERT INTO ops_access_cell (row_id, col_id, value) VALUES (?,?,?) ON CONFLICT(row_id, col_id) DO UPDATE SET value = excluded.value', row.id, col, level === null ? '-' : `Level ${level}`);
 }
 
 const sheet = (wb: Workbook, re: RegExp): Worksheet => {
@@ -113,6 +126,9 @@ export function importOps(wb: Workbook, aliases: Aliases = {}): OpsImportResult 
       name, cellText(ms.getCell(r, 3)), cellText(ms.getCell(r, 4)), cellText(ms.getCell(r, 5)), cellText(ms.getCell(r, 6)));
       msme++;
     }
+    // link each entry to its client where the name makes it certain; a link someone already chose is kept
+    const known = all<{ id: number; name: string }>('SELECT id, name FROM clients');
+    for (const e of all<{ id: number; legal_name: string }>('SELECT id, legal_name FROM ops_msme WHERE client_id IS NULL')) { const id = matchClientForEntity(e.legal_name, known); if (id) run('UPDATE ops_msme SET client_id = ? WHERE id = ?', id, e.id); }
 
     // 4. MFA status per person and system
     const mf = sheet(wb, /^mfa/i);

@@ -164,10 +164,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_client_staff ON client_staff(client_id, COA
 -- Client operations (OPS)
 CREATE TABLE IF NOT EXISTS ops_fields (kind TEXT NOT NULL, key TEXT NOT NULL, grp TEXT NOT NULL, label TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, key));
 CREATE TABLE IF NOT EXISTS ops_client (client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE, doe TEXT, checks TEXT NOT NULL DEFAULT '{}', remarks TEXT);
-CREATE TABLE IF NOT EXISTS ops_client_master (client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE, contact_person TEXT, partner TEXT, delivery_head TEXT, project_lead TEXT, accounting_support TEXT, category TEXT, service_type TEXT, fees REAL, msme TEXT, msme_number TEXT);
+CREATE TABLE IF NOT EXISTS ops_client_master (client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE, contact_person TEXT, partner TEXT, delivery_head TEXT, project_lead TEXT, accounting_support TEXT, category TEXT, service_type TEXT, fees REAL, msme TEXT, msme_number TEXT, mandate_start TEXT);
 CREATE TABLE IF NOT EXISTS ops_choices (kind TEXT NOT NULL, value TEXT NOT NULL, head TEXT, sort INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, value));
 CREATE TABLE IF NOT EXISTS ops_notes (key TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS ops_msme (id INTEGER PRIMARY KEY, legal_name TEXT UNIQUE NOT NULL COLLATE NOCASE, msme TEXT, enterprise_type TEXT, udyam_no TEXT, cert_copy TEXT);
+CREATE TABLE IF NOT EXISTS ops_msme (id INTEGER PRIMARY KEY, legal_name TEXT UNIQUE NOT NULL COLLATE NOCASE, msme TEXT, enterprise_type TEXT, udyam_no TEXT, cert_copy TEXT, client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL);
+-- Client onboarding checklist and client exit form: one row per item, one sign-off per client and kind
+CREATE TABLE IF NOT EXISTS ops_check (client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, kind TEXT NOT NULL, item TEXT NOT NULL, label TEXT, status TEXT NOT NULL DEFAULT '', comment TEXT, sort INTEGER NOT NULL DEFAULT 0,
+  updated_by INTEGER REFERENCES employees(id), updated_at TEXT, PRIMARY KEY (client_id, kind, item));
+CREATE TABLE IF NOT EXISTS ops_signoff (client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, kind TEXT NOT NULL, exit_date TEXT, reason TEXT, signed_by INTEGER REFERENCES employees(id) ON DELETE SET NULL, signed_on TEXT,
+  updated_by INTEGER REFERENCES employees(id), updated_at TEXT, PRIMARY KEY (client_id, kind));
+CREATE TABLE IF NOT EXISTS ops_exit_removal (id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, employee_id INTEGER REFERENCES employees(id) ON DELETE CASCADE, person TEXT, system TEXT NOT NULL,
+  removed_on TEXT NOT NULL, removed_by INTEGER REFERENCES employees(id));
 CREATE TABLE IF NOT EXISTS ops_weekly (client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, week TEXT NOT NULL, metric TEXT NOT NULL, value TEXT NOT NULL,
   updated_by INTEGER REFERENCES employees(id), updated_at TEXT, PRIMARY KEY (client_id, week, metric));
 CREATE TABLE IF NOT EXISTS ops_fixed (client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, metric TEXT NOT NULL, value TEXT NOT NULL,

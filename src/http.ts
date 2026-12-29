@@ -3,7 +3,7 @@ import { html, raw, esc, Raw, classBadge } from './views.ts';
 import { can } from './rbac.ts';
 import { audit } from './audit.ts';
 import { run, get } from './db.ts';
-import { config } from './config.ts';
+import { config, secureCookies } from './config.ts';
 
 /* ---------- input helpers (server-side validation, A.8.28) ---------- */
 export const S = (v: unknown, max = 500): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -43,13 +43,16 @@ const NAV: NavItem[] = [
   { href: '/ops', label: 'Overview', perm: 'ops.view', ops: true },
   { href: '/ops/weekly', label: 'Weekly meeting', perm: 'ops.view', ops: true },
   { href: '/ops/clients', label: 'Client master', perm: 'ops.view', ops: true },
+  { href: '/ops/onboarding', label: 'Client onboarding', perm: 'ops.view', ops: true },
   { href: '/clients', label: 'Clients & staffing', perm: 'clients.view', ops: true },
-  { href: '/ops/msme', label: 'MSME customer data', perm: 'ops.view', ops: true },
+  { href: '/directory?tab=ops', label: 'Employee directory', perm: 'dir.view', ops: true },
   { href: '/ops/access', label: 'Access matrix', perm: 'ops.view', ops: true },
   { href: '/ops/mfa', label: 'MFA status', perm: 'ops.view', ops: true },
+  { href: '/ops/exit', label: 'Client exit', perm: 'ops.view', ops: true },
   // Human resources (HR) tab
   { href: '/', label: 'Dashboard' },
   { href: '/directory', label: 'Directory', perm: 'dir.view' },
+  { href: '/ops/clients?tab=hr', label: 'Client master', perm: 'ops.view' },
   { href: '/org', label: 'Org chart', perm: 'org.view' },
   { href: '/leave', label: 'Leave', perm: 'leave.apply' },
   { href: '/holidays', label: 'Holidays', perm: 'holiday.view' },
@@ -81,6 +84,19 @@ const NAV: NavItem[] = [
   { href: '/isms/audit-log', label: 'Audit log', perm: 'audit.view', group: 'Information security' },
 ];
 
+/** Which of the two entry tabs a page belongs to. The employee directory and the client master are in both: they stay in the tab they were opened from. */
+function inOpsTab(req: Request): boolean {
+  const under = (p: string) => req.path === p || req.path.startsWith(p + '/');
+  const shared = under('/directory') || under('/ops/clients');
+  let ops = under('/ops') || req.path === '/clients';
+  if (shared) {
+    const asked = oneOf(req.query.tab, ['ops', 'hr'] as const) ?? /(?:^|;\s*)tab=(ops|hr)\b/.exec(req.headers.cookie ?? '')?.[1];
+    if (asked) ops = asked === 'ops';
+  }
+  req.res?.cookie('tab', ops ? 'ops' : 'hr', { httpOnly: true, sameSite: 'lax', secure: secureCookies, path: '/' });
+  return ops;
+}
+
 export function render(req: Request, title: string, content: unknown, o: { classification?: string; wide?: boolean } = {}): string {
   // Until MFA is satisfied the user sees a bare page (no navigation, no identity details)
   const u = req.user && req.sess?.mfa_ok ? req.user : undefined;
@@ -93,14 +109,15 @@ export function render(req: Request, title: string, content: unknown, o: { class
     }
   }
   // two entry tabs: Human resources and Client operations, each with its own side menu
-  const inOps = req.path === '/ops' || req.path.startsWith('/ops/') || req.path === '/clients';
+  const inOps = !!u && inOpsTab(req);
   const items = u ? NAV.filter((n) => !!n.ops === inOps && (!n.perm || can(u, n.perm))) : [];
   const tab = (href: string, label: string, on: boolean) => html`<a href="${href}" class="${on ? 'active' : ''}" ${on ? raw('aria-current="page"') : ''}>${label}</a>`;
   let lastGroup: string | undefined = undefined;
   const nav = items.map((n) => {
     const head = n.group && n.group !== lastGroup ? html`<div class="navgroup">${n.group}</div>` : '';
     lastGroup = n.group;
-    const active = n.href === '/' || n.href === '/ops' ? req.path === n.href : req.path === n.href || (n.href !== '/isms' && req.path.startsWith(n.href + '/')) || (n.href === '/isms' && req.path === '/isms');
+    const at = n.href.split('?')[0];
+    const active = at === '/' || at === '/ops' ? req.path === at : req.path === at || (at !== '/isms' && req.path.startsWith(at + '/'));
     return html`${head}<a href="${n.href}" class="${active ? 'active' : ''}">${n.label}</a>`;
   });
   const cls = o.classification ?? 'Internal';

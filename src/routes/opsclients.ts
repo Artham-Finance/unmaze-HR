@@ -9,11 +9,11 @@ import path from 'node:path';
 import { all, get, run, tx, db } from '../db.ts';
 import { config } from '../config.ts';
 import { audit } from '../audit.ts';
-import { needPerm, render, back, notFound, S, body, idParam } from '../http.ts';
-import { html, raw, table, form, input, select, textarea, button, badge, opts } from '../views.ts';
+import { needPerm, render, back, notFound, S, I, body, idParam } from '../http.ts';
+import { html, raw, table, form, input, select, textarea, button, badge, opts, fmtDate } from '../views.ts';
 import { today, iso } from '../clock.ts';
 import { validateUpload } from '../uploads.ts';
-import { safeCell, rawOf, textOf, type Cellv } from '../xlsxutil.ts';
+import { safeCell, rawOf, textOf, parseDate, asDate, type Cellv } from '../xlsxutil.ts';
 import { looksSecret } from './setupsheets.ts';
 
 export const opsClientsRouter = Router();
@@ -22,8 +22,9 @@ const C = { classification: 'Confidential', wide: true } as const;
 const MAX_ROWS = 2000, MAX_FILE = 5 * 1024 * 1024, TTL_MS = 30 * 60 * 1000;
 export const CATEGORIES = ['A', 'B', 'C'];
 export const SERVICES = ['SaaS', 'Book keeping', 'Compliance and MIS', 'Only MIS', 'Others'];
+const ENTERPRISE = ['Micro', 'Small', 'Medium', 'NA'], YES_NO = ['Yes', 'No', 'NA'];
 
-type Key = 'name' | 'url' | 'partner' | 'team' | 'delivery_head' | 'project_lead' | 'category' | 'service_type' | 'fees' | 'msme' | 'msme_number';
+type Key = 'name' | 'url' | 'partner' | 'team' | 'delivery_head' | 'project_lead' | 'category' | 'service_type' | 'fees' | 'mandate_start' | 'msme' | 'msme_number' | 'msme_type' | 'msme_cert' | 'msme_name';
 interface Col { key: Key; header: string; width: number; max: number; also?: string[]; derived?: boolean }
 /** The client master, in the order shown on screen and in Excel. */
 const COLS: Col[] = [
@@ -36,14 +37,22 @@ const COLS: Col[] = [
   { key: 'category', header: 'Category (A/B/C)', width: 16, max: 1, also: ['category'] },
   { key: 'service_type', header: 'Type of services', width: 22, max: 40, also: ['typeofservice'] },
   { key: 'fees', header: 'Monthly fees', width: 16, max: 20, also: ['fees', 'fee'] },
+  { key: 'mandate_start', header: 'Mandate start date', width: 18, max: 20 },
   { key: 'msme', header: 'MSME (Yes/No)', width: 16, max: 3, also: ['msme'] },
   { key: 'msme_number', header: 'MSME number', width: 24, max: 40, also: ['msmeno'] },
+  { key: 'msme_type', header: 'Type of enterprise', width: 18, max: 30 },
+  { key: 'msme_cert', header: 'MSME certificate copy (Yes/No)', width: 28, max: 3 },
+  { key: 'msme_name', header: 'Registered name (MSME)', width: 40, max: 160 },
 ];
-const OWN = COLS.filter((c) => !c.derived && !['name', 'url', 'team'].includes(c.key)).map((c) => c.key); // kept in ops_client_master
+/* MSME details are kept per registered legal entity (ops_msme); a client usually has one, a group can have several. */
+const MSME: Partial<Record<Key, string>> = { msme: 'msme', msme_number: 'udyam_no', msme_type: 'enterprise_type', msme_cert: 'cert_copy', msme_name: 'legal_name' };
+const isMsmeKey = (k: Key) => k in MSME;
+const OWN = COLS.filter((c) => !c.derived && !['name', 'url', 'team'].includes(c.key) && !isMsmeKey(c.key)).map((c) => c.key); // kept in ops_client_master
 type Values = Partial<Record<Key, string | number | null>>;
-type Client = Values & { id: number; status: string; name: string };
+type Client = Values & { id: number; status: string; name: string; entities: number };
+interface Entity { id: number; client_id: number | null; legal_name: string; msme: string | null; enterprise_type: string | null; udyam_no: string | null; cert_copy: string | null }
 
-const SELECT = `SELECT c.id, c.name, c.status, c.team, c.url, m.partner, m.project_lead, m.category, m.service_type, m.fees, m.msme, m.msme_number
+const SELECT = `SELECT c.id, c.name, c.status, c.team, c.url, m.partner, m.project_lead, m.category, m.service_type, m.fees, m.mandate_start
   FROM clients c LEFT JOIN ops_client_master m ON m.client_id = c.id`;
 
 /* ---------- drop-down choices: kept in the database (they are people's names), edited on the client master page ---------- */
@@ -72,13 +81,21 @@ export function saveChoices(text: Record<List, string>): Record<List, number> {
   return count;
 }
 
-const withHead = (c: Client) => Object.assign(c, { delivery_head: headOf(c.team) });
+const entitiesOf = (clientId: number) => all<Entity>('SELECT * FROM ops_msme WHERE client_id = ? ORDER BY legal_name COLLATE NOCASE', clientId);
+/** The register spells Yes as "MSME". */
+const yesNo = (v: string | null) => (!v ? null : /^(msme|yes|y)$/i.test(v) ? 'Yes' : /^(no|n)$/i.test(v) ? 'No' : v);
+function msmeValues(list: Entity[]): Values {
+  if (list.length === 1) { const e = list[0]; return { msme: yesNo(e.msme), msme_number: e.udyam_no || null, msme_type: e.enterprise_type || null, msme_cert: yesNo(e.cert_copy), msme_name: e.legal_name }; }
+  const flags = new Set(list.map((e) => yesNo(e.msme)));
+  return { msme: !list.length ? null : flags.size === 1 ? [...flags][0] : 'Mixed', msme_number: list.length ? `${list.length} entities` : null, msme_type: null, msme_cert: null, msme_name: null };
+}
+const withHead = (c: Client) => { const list = entitiesOf(c.id); return Object.assign(c, { delivery_head: headOf(c.team), entities: list.length }, msmeValues(list)) as Client; };
 const allClients = () => (all(`${SELECT} ORDER BY c.status = 'Exit', c.team IS NULL, c.team, c.name`) as Client[]).map(withHead);
 const oneClient = (id: number) => { const c = get(`${SELECT} WHERE c.id = ?`, id) as Client | undefined; return c && withHead(c); };
 const byName = (name: string) => { const c = get(`${SELECT} WHERE c.name = ? COLLATE NOCASE`, name) as Client | undefined; return c && withHead(c); };
 const teams = () => all<{ team: string }>("SELECT DISTINCT team FROM clients WHERE team IS NOT NULL AND team != '' ORDER BY team").map((t) => t.team);
 const rupees = (v: unknown) => (v == null || v === '' ? '' : `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
-const show = (k: Key, v: unknown) => (v == null || v === '' ? '—' : k === 'fees' ? rupees(v) : String(v));
+const show = (k: Key, v: unknown) => (v == null || v === '' ? '—' : k === 'fees' ? rupees(v) : k === 'mandate_start' ? fmtDate(String(v)) : String(v));
 const simple = (t: string) => t.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
 
 /** Turns what was typed (on screen or in a cell) into the stored value. Blank is null. */
@@ -90,7 +107,9 @@ function parse(k: Key, text: string): { value: string | number | null; problem?:
     if (list.length) { const v = list.find((x) => x.toLowerCase() === typed.toLowerCase()); return v ? { value: v } : { value: null, problem: `${col.header}: use one of ${list.join(', ')}` }; }
   }
   if (k === 'category') { const v = t.toUpperCase(); return CATEGORIES.includes(v) ? { value: v } : { value: null, problem: `${col.header}: use A, B or C` }; }
-  if (k === 'msme') { const n = simple(t); return n === 'yes' || n === 'y' ? { value: 'Yes' } : n === 'no' || n === 'n' ? { value: 'No' } : { value: null, problem: `${col.header}: use Yes or No` }; }
+  if (k === 'msme' || k === 'msme_cert') { const n = simple(t); return n === 'yes' || n === 'y' || n === 'msme' ? { value: 'Yes' } : n === 'no' || n === 'n' ? { value: 'No' } : n === 'na' ? { value: 'NA' } : { value: null, problem: `${col.header}: use Yes, No or NA` }; }
+  if (k === 'msme_type') { const v = ENTERPRISE.find((x) => simple(x) === simple(t)); return v ? { value: v } : { value: null, problem: `${col.header}: use one of ${ENTERPRISE.join(', ')}` }; }
+  if (k === 'mandate_start') { const d = parseDate(t); return d && d >= '1990-01-01' && d <= '2100-01-01' ? { value: d } : { value: null, problem: `${col.header}: enter a date such as 01 Apr 2026` }; }
   if (k === 'service_type') {
     const n = simple(t), v = SERVICES.find((s) => simple(s) === n) ?? (n === 'bookkeeping' ? 'Book keeping' : n === 'misonly' ? 'Only MIS' : n === 'other' ? 'Others' : null);
     return v ? { value: v } : { value: null, problem: `${col.header}: use one of ${SERVICES.join(', ')}` };
@@ -101,7 +120,7 @@ function parse(k: Key, text: string): { value: string | number | null; problem?:
   }
   if (t.length > col.max) return { value: null, problem: `${col.header}: too long (up to ${col.max} characters)` };
   if (k === 'url' && !/^https?:\/\/\S+$/i.test(t)) return { value: null, problem: `${col.header}: must start with http:// or https://` };
-  if (k !== 'msme_number' && looksSecret('client', t)) return { value: null, problem: `${col.header}: looks like a password or a one-time code. Never record those` };
+  if (k !== 'msme_number' && k !== 'msme_name' && looksSecret('client', t)) return { value: null, problem: `${col.header}: looks like a password or a one-time code. Never record those` };
   return { value: t };
 }
 
@@ -111,6 +130,39 @@ function save(id: number, v: Values) {
   run('UPDATE clients SET name = ?, team = ?, url = ? WHERE id = ?', next.name, next.team ?? null, next.url ?? null, id);
   run(`INSERT INTO ops_client_master (client_id, ${OWN.join(', ')}) VALUES (?${', ?'.repeat(OWN.length)}) ON CONFLICT(client_id) DO UPDATE SET ${OWN.map((k) => `${k} = excluded.${k}`).join(', ')}`,
     id, ...OWN.map((k) => next[k] ?? null));
+  saveMsme(id, String(next.name), v);
+}
+/** Writes the MSME fields to the client's one registered entity, creating it (or taking over an unmatched register entry of that name) when there is none. */
+function saveMsme(clientId: number, clientName: string, v: Values) {
+  const sent = (Object.keys(MSME) as Key[]).filter((k) => k in v);
+  if (!sent.length) return;
+  let list = entitiesOf(clientId);
+  if (list.length > 1) return; // a group's entities are edited one by one
+  if (!list.length) {
+    if (!sent.some((k) => v[k])) return;
+    const name = String(v.msme_name ?? clientName);
+    const free = get<Entity>('SELECT * FROM ops_msme WHERE legal_name = ? COLLATE NOCASE', name);
+    if (free && free.client_id !== null) return;
+    if (free) run('UPDATE ops_msme SET client_id = ? WHERE id = ?', clientId, free.id); else run('INSERT INTO ops_msme (legal_name, client_id) VALUES (?,?)', name, clientId);
+    list = entitiesOf(clientId);
+  }
+  for (const k of sent) {
+    if (k === 'msme_name' && !v[k]) continue; // an entry always keeps a name
+    const stored = k === 'msme' && v[k] === 'Yes' ? 'MSME' : v[k] ?? '';
+    run(`UPDATE ops_msme SET ${MSME[k]} = ? WHERE id = ?`, stored, list[0].id);
+  }
+}
+/** Why these MSME values cannot be saved for this client, or nothing. */
+function msmeProblem(cur: Client | undefined, v: Values): string | undefined {
+  const changed = (Object.keys(MSME) as Key[]).filter((k) => k in v && (v[k] ?? null) !== (cur?.[k] ?? null));
+  if (!changed.length) return;
+  if (cur && cur.entities > 1) return 'This client has several registered entities: change MSME details under "MSME entities" on its page';
+  const name = v.msme_name ?? (cur && cur.entities ? null : cur?.name ?? v.name);
+  if (!name) return;
+  const other = get<Entity>('SELECT * FROM ops_msme WHERE legal_name = ? COLLATE NOCASE', String(name));
+  if (!other || (cur && other.client_id === cur.id)) return;
+  if (other.client_id !== null) return `Registered name (MSME): "${other.legal_name}" is already recorded for another client`;
+  if (cur && cur.entities) return `Registered name (MSME): "${other.legal_name}" is waiting to be matched; match it on the client master page`;
 }
 const changedKeys = (cur: Values | undefined, next: Values) => COLS.map((c) => c.key).filter((k) => k in next && (next[k] ?? null) !== (cur?.[k] ?? null));
 
@@ -123,15 +175,20 @@ function pick(k: List, label: string, value: string) {
   return html`<label class="f"><span>${label}</span><select name="${k}" ${k === 'team' ? raw('data-team-head') : ''}><option value="">—</option>
     ${all_.map((c) => html`<option value="${c.value}" data-head="${c.head ?? ''}" ${c.value === value ? raw('selected') : ''}>${c.value}</option>`)}</select></label>`;
 }
-const fields = (v: Values) => html`<div class="grid3">${COLS.map((c) => {
+const fieldsFor = (v: Values, cols: Col[]) => html`<div class="grid3">${cols.map((c) => {
   const value = String(v[c.key] ?? '');
   if (isList(c.key)) return pick(c.key, c.header, value);
   if (c.derived) return html`<label class="f"><span>${c.header}</span><input value="${value}" readonly data-head-output><small class="muted">Filled in from the team</small></label>`;
   if (c.key === 'category') return select(c.key, c.header, opts(CATEGORIES), value, { blank: '—' });
   if (c.key === 'service_type') return select(c.key, c.header, opts(SERVICES), value, { blank: '—' });
-  if (c.key === 'msme') return select(c.key, 'MSME?', opts(['Yes', 'No']), value, { blank: '—' });
+  if (c.key === 'msme') return select(c.key, 'MSME?', opts(value && !YES_NO.includes(value) ? [...YES_NO, value] : YES_NO), value, { blank: '—' });
+  if (c.key === 'msme_cert') return select(c.key, 'Certificate copy available?', opts(value && !YES_NO.includes(value) ? [...YES_NO, value] : YES_NO), value, { blank: '—' });
+  if (c.key === 'msme_type') return select(c.key, c.header, opts(value && !ENTERPRISE.includes(value) ? [...ENTERPRISE, value] : ENTERPRISE), value, { blank: '—' });
+  if (c.key === 'mandate_start') return input(c.key, c.header, value, { type: 'date' });
   return input(c.key, c.key === 'fees' ? 'Monthly fees (₹)' : c.header, value, { required: c.key === 'name', type: c.key === 'url' ? 'url' : 'text', attrs: c.key === 'fees' ? 'inputmode="decimal"' : '' });
 })}</div>`;
+const fields = (v: Values, entities = 0) => html`${fieldsFor(v, COLS.filter((c) => !isMsmeKey(c.key)))}<h3>MSME details</h3>
+  ${entities > 1 ? html`<p class="muted">This client has ${entities} registered entities: see "MSME entities" below.</p>` : fieldsFor(v, COLS.filter((c) => isMsmeKey(c.key)))}`;
 
 /** Reads the posted form; returns the first problem in words. */
 function fromForm(req: Request, cur?: Client): { values: Values; problem?: string } {
@@ -144,20 +201,27 @@ function fromForm(req: Request, cur?: Client): { values: Values; problem?: strin
     values[c.key] = p.value;
   }
   if (cur ? 'name' in values && !values.name : !values.name) return { values, problem: 'Name is required.' };
-  return { values };
+  return { values, problem: msmeProblem(cur, values) };
 }
 
 opsClientsRouter.get('/ops/clients', view, (req, res) => {
   const team = S(req.query.team, 60);
   const rows = allClients().filter((c) => !team || c.team === team);
+  const shown = COLS.filter((c) => c.key !== 'msme_name'); // the registered name is on the client's own page
+  const loose = all<Entity>('SELECT * FROM ops_msme WHERE client_id IS NULL ORDER BY legal_name COLLATE NOCASE');
+  const clientOptions = all<{ id: number; name: string }>('SELECT id, name FROM clients ORDER BY name COLLATE NOCASE').map((c) => [c.id, c.name] as [number, string]);
   res.send(render(req, 'Client master', html`
   <p><a class="btn" href="/ops/clients/export.xlsx">Download Excel</a> <a class="btn" href="/ops/clients/import">Bulk upload from Excel</a></p>
   <form method="get" action="/ops/clients" class="filters">${select('team', 'Team', opts(teams()), team, { blank: 'All teams' })}<button class="btn" type="submit">Show</button></form>
-  ${table(COLS.map((c) => (c.key === 'category' ? 'Category' : c.key === 'msme' ? 'MSME?' : c.header)), rows.map((c) => COLS.map((col) => {
+  ${table(shown.map((c) => (c.key === 'category' ? 'Category' : c.key === 'msme' ? 'MSME?' : c.key === 'msme_cert' ? 'MSME certificate' : c.header)), rows.map((c) => shown.map((col) => {
     if (col.key === 'name') return html`<a href="/ops/clients/${c.id}">${c.name}</a>${c.status === 'Exit' ? html` ${badge('exited', 'muted')}` : ''}`;
     if (col.key === 'url') return /^https?:\/\//i.test(String(c.url ?? '')) ? html`<a href="${c.url}" target="_blank" rel="noopener noreferrer">${String(c.url).replace(/^https?:\/\//i, '').replace(/\/$/, '')}</a>` : '—';
     return show(col.key, c[col.key]);
   })), { empty: 'No clients.' })}
+  <div id="msme">${loose.length ? html`<div class="card"><h2>MSME entries not yet matched to a client <small class="muted">${loose.length}</small></h2>
+    <p class="muted">Choose the client each registered name belongs to, then save. A group client can have several.</p>
+    ${form(req.sess!.csrf, '/ops/clients/msme-links', html`${table(['Registered name', 'MSME', 'Type', 'Registration no.', 'Certificate', 'Client'], loose.map((e) => [e.legal_name, yesNo(e.msme) ?? '—', e.enterprise_type || '—', e.udyam_no || '—', e.cert_copy || '—',
+      html`<select name="link_${e.id}" aria-label="Client for ${e.legal_name}"><option value="">—</option>${clientOptions.map(([id, name]) => html`<option value="${id}">${name}</option>`)}</select>`]))}${button('Save matches', 'primary')}`)}</div>` : ''}</div>
   <div class="card"><details class="editbox"><summary>Add a client</summary>${form(req.sess!.csrf, '/ops/clients', html`${fields({})}${button('Add client', 'primary')}`)}</details></div>
   <div class="card"><details class="editbox"><summary>Edit drop-down choices</summary>${form(req.sess!.csrf, '/ops/clients/choices', html`<div class="grid3">
     ${textarea('partner', 'Partner in charge (one per line)', choices('partner').map((c) => c.value).join('\n'), { rows: 5 })}
@@ -167,6 +231,20 @@ opsClientsRouter.get('/ops/clients', view, (req, res) => {
 });
 
 // before /ops/clients/:id, which would otherwise take this address
+opsClientsRouter.post('/ops/clients/msme-links', manage, (req, res) => {
+  const b = body(req);
+  let linked = 0;
+  tx(() => {
+    for (const e of all<Entity>('SELECT * FROM ops_msme WHERE client_id IS NULL')) {
+      const id = I(b[`link_${e.id}`]);
+      if (!id || !get('SELECT 1 FROM clients WHERE id = ?', id)) continue;
+      run('UPDATE ops_msme SET client_id = ? WHERE id = ?', id, e.id);
+      audit(req, 'ops.msme_saved', 'ops_msme', e.id, { client: id }); linked++;
+    }
+  });
+  back(req, res, '/ops/clients#msme', linked ? `${linked} MSME entr${linked === 1 ? 'y' : 'ies'} matched.` : 'Nothing changed.');
+});
+
 opsClientsRouter.post('/ops/clients/choices', manage, (req, res) => {
   const b = body(req);
   const count = saveChoices({ partner: S(b.partner, 3000), team: S(b.team, 3000), project_lead: S(b.project_lead, 3000) });
@@ -189,7 +267,12 @@ async function workbook(): Promise<Buffer> {
   const wb = new ExcelJS.Workbook(); wb.creator = 'Artham HR App';
   const ws = wb.addWorksheet('Clients', { views: [{ state: 'frozen', xSplit: 1, ySplit: 1 }] });
   ws.columns = COLS.map((c) => ({ header: c.header, key: c.key, width: c.width }));
-  for (const r of rows) ws.addRow(COLS.map((c) => (c.derived ? null : c.key === 'fees' ? r.fees ?? null : r[c.key] == null ? null : safeCell(r[c.key]))));
+  for (const r of rows) ws.addRow(COLS.map((c) => (c.derived || (isMsmeKey(c.key) && r.entities > 1) ? null : c.key === 'fees' ? r.fees ?? null : c.key === 'mandate_start' ? (r.mandate_start ? asDate(String(r.mandate_start)) : null) : r[c.key] == null ? null : safeCell(r[c.key]))));
+  ws.getColumn('mandate_start').numFmt = 'dd mmm yyyy';
+  const ent = wb.addWorksheet('MSME entities', { views: [{ state: 'frozen', ySplit: 1 }] });
+  ent.columns = [{ header: 'Client', width: 30 }, { header: 'Registered name', width: 46 }, { header: 'MSME', width: 10 }, { header: 'Type of enterprise', width: 20 }, { header: 'MSME number', width: 26 }, { header: 'Certificate copy', width: 18 }];
+  ent.getRow(1).font = { bold: true };
+  for (const e of all<any>('SELECT e.*, c.name client FROM ops_msme e LEFT JOIN clients c ON c.id = e.client_id ORDER BY c.name IS NULL, c.name, e.legal_name')) ent.addRow([safeCell(e.client ?? 'Not matched yet'), safeCell(e.legal_name), safeCell(yesNo(e.msme)), safeCell(e.enterprise_type), safeCell(e.udyam_no), safeCell(e.cert_copy)]);
   const lists = wb.addWorksheet('Lists'); lists.columns = [{ header: 'Team', width: 18 }, { header: 'Delivery head', width: 22 }, { header: 'Partner in charge', width: 22 }, { header: 'Project lead', width: 22 }];
   lists.getRow(1).font = { bold: true };
   const put = (kind: List, column: number, head = false) => choices(kind).forEach((c, i) => { lists.getCell(i + 2, column).value = safeCell(c.value); if (head) lists.getCell(i + 2, column + 1).value = safeCell(c.head ?? ''); });
@@ -202,7 +285,7 @@ async function workbook(): Promise<Buffer> {
   ws.getColumn('fees').numFmt = '#,##0.##';
   const validate = (key: Key, source: string, error: string) => { const n = COLS.findIndex((c) => c.key === key) + 1; for (let r = 2; r <= lastRow; r++) ws.getCell(r, n).dataValidation = { type: 'list', allowBlank: true, formulae: [source], showErrorMessage: true, error }; };
   const fixed = (key: Key, values: string[]) => validate(key, `"${values.join(',')}"`, `Use one of: ${values.join(', ')}`);
-  fixed('category', CATEGORIES); fixed('service_type', SERVICES); fixed('msme', ['Yes', 'No']);
+  fixed('category', CATEGORIES); fixed('service_type', SERVICES); fixed('msme', YES_NO); fixed('msme_cert', YES_NO); fixed('msme_type', ENTERPRISE);
   for (const [kind, column] of [['team', 'A'], ['partner', 'C'], ['project_lead', 'D']] as const) { const n = choices(kind).length; if (n) validate(kind, `Lists!$${column}$2:$${column}$${n + 1}`, 'Pick a value from the list'); }
 
   // Totals are live formulas over the Clients sheet, so they follow any edit made there.
@@ -258,11 +341,13 @@ function check(rows: { line: number; cells: Map<Key, Cellv> }[]): Checked {
     const typed = r.cells.get('name'), saved = typed && !typed.formula && textOf(typed) ? byName(textOf(typed)) : undefined;
     for (const [k, cell] of r.cells) {
       if (cell.formula) { problems.push(`${COLS.find((c) => c.key === k)!.header}: holds a formula; type the value itself`); continue; }
-      const text = textOf(cell);
+      const text = k === 'mandate_start' && typeof cell.v === 'number' ? parseDate(cell.v) ?? textOf(cell) : textOf(cell);
       if (saved && (k === 'name' || text.toLowerCase() === String(saved[k] ?? '').toLowerCase())) continue; // matched by name; unchanged values are not re-checked
       const p = parse(k, text); if (p.problem) problems.push(p.problem); else if (p.value !== null) values[k] = p.value; // blank keeps what is saved
     }
     const name = saved?.name ?? String(values.name ?? '');
+    const msme = problems.length ? undefined : msmeProblem(saved, saved ? values : { ...values, name });
+    if (msme) problems.push(msme);
     if (!name && !problems.length) problems.push('Name is missing');
     else if (name && seen.has(name.toLowerCase())) problems.push('This name appears twice in the file');
     if (problems.length) { for (const reason of problems) out.skips.push({ line: r.line, name, reason }); continue; }
@@ -278,7 +363,7 @@ function check(rows: { line: number; cells: Map<Key, Cellv> }[]): Checked {
 
 opsClientsRouter.get('/ops/clients/import', manage, (req, res) => {
   res.send(render(req, 'Bulk upload: client master', html`<div class="card"><ol><li><a class="btn" href="/ops/clients/export.xlsx">Download Excel (template with current data)</a></li>
-  <li>Fill in or change the rows on the <b>Clients</b> sheet; add new clients at the bottom. Clients are matched by <b>Name</b>. A blank cell keeps the saved value.</li>
+  <li>Fill in or change the rows on the <b>Clients</b> sheet (MSME details included; a client with several registered entities is edited on its page); add new clients at the bottom. Clients are matched by <b>Name</b>. A blank cell keeps the saved value.</li>
   <li>Upload it here. You see every addition, change and skipped row first; nothing is saved until you confirm, and a backup is taken before saving.</li></ol>
   ${form(req.sess!.csrf, '/ops/clients/import/preview', html`<label class="f"><span>Excel file (.xlsx, up to 5 MB) <b class="req">*</b></span><input type="file" name="file" accept=".xlsx" required></label>${button('Preview', 'primary')}`, { multipart: true })}
   <p class="muted small">Never type passwords or one-time codes into the file. <a href="/ops/clients">← Back to Client master</a></p></div>`, { classification: 'Confidential' }));
@@ -337,8 +422,16 @@ opsClientsRouter.get('/ops/clients/:id', view, (req, res) => {
   const c = oneClient(idParam(req));
   if (!c) return notFound(req, res);
   const exited = c.status === 'Exit', active = c.status === 'Existing' || c.status === 'New';
-  res.send(render(req, c.name, html`<p><a href="/ops/clients">← Client master</a></p>
-  <div class="card">${form(req.sess!.csrf, `/ops/clients/${c.id}`, html`${fields(c)}${button('Save', 'primary')}`)}</div>
+  const entities = entitiesOf(c.id), editing = entities.find((e) => e.id === I(req.query.entity));
+  const entityForm = (e: Partial<Entity>) => html`${e.id ? html`<input type="hidden" name="entity" value="${e.id}">` : ''}<div class="grid3">${input('legal_name', 'Registered name', e.legal_name ?? '', { required: true })}
+    ${select('msme', 'MSME?', opts(YES_NO), yesNo(e.msme ?? null) ?? '', { blank: '—' })}${select('msme_type', 'Type of enterprise', opts(ENTERPRISE), e.enterprise_type ?? '', { blank: '—' })}
+    ${input('msme_number', 'MSME number', e.udyam_no ?? '')}${select('msme_cert', 'Certificate copy available?', opts(YES_NO), yesNo(e.cert_copy ?? null) ?? '', { blank: '—' })}</div>`;
+  res.send(render(req, c.name, html`<p><a href="/ops/clients">← Client master</a> · <a href="/ops/onboarding/${c.id}">Client onboarding checklist</a> · <a href="/ops/exit/${c.id}">Client exit form</a></p>
+  <div class="card">${form(req.sess!.csrf, `/ops/clients/${c.id}`, html`${fields(c, c.entities)}${button('Save', 'primary')}`)}</div>
+  ${entities.length ? html`<div class="card" id="entities"><h2>MSME entities <small class="muted">${entities.length}</small></h2>
+    ${entities.length > 1 ? table(['Registered name', 'MSME', 'Type', 'Registration no.', 'Certificate', ''], entities.map((e) => [e.legal_name, yesNo(e.msme) ?? '—', e.enterprise_type || '—', e.udyam_no || '—', e.cert_copy || '—', html`<a href="/ops/clients/${c.id}?entity=${e.id}#entities">Edit</a>`])) : ''}
+    ${editing && entities.length > 1 ? html`<h3>Edit ${editing.legal_name}</h3>${form(req.sess!.csrf, `/ops/clients/${c.id}/entity`, html`${entityForm(editing)}${button('Save entity', 'primary')} <a href="/ops/clients/${c.id}">Cancel</a>`)}` : ''}
+    <details class="editbox"><summary>Add another registered entity (group clients)</summary>${form(req.sess!.csrf, `/ops/clients/${c.id}/entity`, html`${entityForm({})}${button('Add entity', 'primary')}`)}</details></div>` : ''}
   <div class="card"><p>${exited ? 'This client has exited.' : active ? 'This client is active and appears in the weekly meeting.' : 'This client is not in the weekly meeting.'}</p>
   ${form(req.sess!.csrf, `/ops/clients/${c.id}/status`, html`<input type="hidden" name="to" value="${active ? 'Exit' : 'Existing'}">${button(active ? 'Mark as exited' : 'Make active')}`,
     active ? { confirm: `Mark ${c.name} as exited? It leaves the weekly meeting and its access is listed for removal.` } : {})}</div>`, { classification: 'Confidential' }));
@@ -356,6 +449,26 @@ opsClientsRouter.post('/ops/clients/:id', manage, (req, res) => {
   back(req, res, page, 'Saved.');
 });
 
+opsClientsRouter.post('/ops/clients/:id/entity', manage, (req, res) => {
+  const c = oneClient(idParam(req));
+  if (!c) return notFound(req, res);
+  const b = body(req), page = `/ops/clients/${c.id}`, id = I(b.entity), name = S(b.legal_name, 160);
+  if (!name) return back(req, res, page, 'Registered name is required.', 'err');
+  if (id && !get('SELECT 1 FROM ops_msme WHERE id = ? AND client_id = ?', id, c.id)) return notFound(req, res);
+  if (get('SELECT 1 FROM ops_msme WHERE legal_name = ? COLLATE NOCASE AND id != ?', name, id ?? 0)) return back(req, res, page, 'That registered name is already recorded.', 'err');
+  const values: Record<string, string> = {};
+  for (const k of ['msme', 'msme_type', 'msme_number', 'msme_cert'] as const) {
+    const p = parse(k, S(b[k], 80)); if (p.problem) return back(req, res, page, p.problem, 'err');
+    values[k] = k === 'msme' && p.value === 'Yes' ? 'MSME' : String(p.value ?? '');
+  }
+  const v = [name, values.msme, values.msme_type, values.msme_number, values.msme_cert];
+  let row = id;
+  if (id) run('UPDATE ops_msme SET legal_name = ?, msme = ?, enterprise_type = ?, udyam_no = ?, cert_copy = ? WHERE id = ?', ...v, id);
+  else row = run('INSERT INTO ops_msme (legal_name, msme, enterprise_type, udyam_no, cert_copy, client_id) VALUES (?,?,?,?,?,?)', ...v, c.id).id;
+  audit(req, 'ops.msme_saved', 'ops_msme', row, { client: c.id });
+  back(req, res, page, 'Saved.');
+});
+
 opsClientsRouter.post('/ops/clients/:id/status', manage, (req, res) => {
   const c = oneClient(idParam(req));
   if (!c) return notFound(req, res);
@@ -363,5 +476,6 @@ opsClientsRouter.post('/ops/clients/:id/status', manage, (req, res) => {
   if (to !== 'Exit' && to !== 'Existing') return back(req, res, page, 'Choose a status.', 'err');
   run('UPDATE clients SET status = ? WHERE id = ?', to, c.id);
   audit(req, 'ops.client_updated', 'client', c.id, { status: to });
-  back(req, res, page, to === 'Exit' ? 'Marked as exited.' : 'Now active.');
+  if (to === 'Exit') return back(req, res, `/ops/exit/${c.id}`, 'Marked as exited. Work through this form so that all access is removed.');
+  back(req, res, page, 'Now active.');
 });

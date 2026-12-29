@@ -131,13 +131,23 @@ HR ▸ *HR record checklist* shows the same mapping with live record counts.
 ## Client operations (OPS tab)
 
 The app has two entry tabs: **Human Resources (HR)** and **Client Operations (OPS)**. OPS is open to managers and HR only and holds
-the weekly meeting tracker (one client at a time in tabs, stored week by week), the client master, clients & staffing, MSME customer
-data, access matrices (Unmaze App, Basecamp, Dropbox), MFA status, and an overview that flags access still held on exited clients or by leavers.
+the weekly meeting tracker (one client at a time in tabs, stored week by week), the client master (with MSME details), the client onboarding
+checklist, clients & staffing, access matrices (Unmaze App, Basecamp, Dropbox), MFA status, the client exit form, and an overview that flags
+access still held on exited clients or by leavers. The employee directory and the client master can be opened from both tabs.
 
 **Client master** holds, per client: name, Unmaze URL, partner in charge, team, delivery head (filled in from the team), project lead,
-category (A/B/C), type of services, monthly fees, MSME (yes/no) and MSME number. The drop-down choices are edited on that page. **Download Excel** gives those columns plus a "Fees summary" sheet with live
+category (A/B/C), type of services, monthly fees, mandate start date, and MSME details (MSME yes/no, number, type of enterprise, certificate
+copy, registered name). A group client can have several registered entities; entries that could not be matched to a client with certainty
+are listed on the page to be matched. The drop-down choices are edited on that page. **Download Excel** gives those columns plus a "Fees summary" sheet with live
 totals; **Bulk upload from Excel** matches clients by name, previews every change, keeps saved values where a cell is blank, and takes a
 database backup before saving.
+
+**Client onboarding** is a per-client checklist (engagement letter shared, signed, and covering scope, fee and NDA; more items can be added)
+with comments, sign-off and a printout. **Client exit** has its own checklist and lists every employee who still has access to the client
+in the access matrices, client staffing and joining set-up sheets. Ticking a line as removed updates those records only, so remove the access
+in the system itself first. The exit can be signed off (which marks the client exited) only when nothing is left.
+
+**Clients & staffing:** managers and HR pick an employee from the directory to set their Unmaze level or assignment on a client.
 
 Load or refresh it from the "Client Operations - Database" workbook (a database backup is written first; re-running replaces app edits
 with what the workbook says):

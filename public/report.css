@@ -20,6 +20,7 @@ table.three th:nth-child(1) { width: 30%; } table.three th:nth-child(2) { width:
 .opt { white-space: nowrap; margin-right: 3mm; }
 .draft { border: 1px dashed #b42318; color: #b42318; padding: 1mm 3mm; display: inline-block; margin: 0; }
 .rec { margin: 2mm 0; } .sign { height: 18mm; }
+table.checklist th:nth-child(1) { width: 11%; } table.checklist th:nth-child(2) { width: 43%; } table.checklist th:nth-child(3) { width: 18%; }
 @media print {
   body { background: #fff; } .toolbar { display: none; }
   table.page { max-width: none; margin: 0; box-shadow: none; }

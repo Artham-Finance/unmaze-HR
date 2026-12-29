@@ -1319,7 +1319,7 @@ describe('Client operations (OPS) tab', () => {
   it('shows HR and OPS as two tabs, and keeps OPS to managers and HR', async () => {
     const emp = await login('rohan.mehta');
     assert.doesNotMatch((await emp.get('/')).text, /Client Operations \(OPS\)/);
-    for (const p of ['/ops', '/ops/clients', '/ops/weekly', '/ops/msme', '/ops/access', '/ops/mfa']) assert.equal((await emp.get(p)).status, 403, p);
+    for (const p of ['/ops', '/ops/clients', '/ops/weekly', '/ops/msme', '/ops/access', '/ops/mfa', '/ops/onboarding', '/ops/exit']) assert.equal((await emp.get(p)).status, 403, p);
     assert.equal((await emp.post('/ops/clients', { name: 'Sneaky', status: 'New' })).status, 403);
     const hr = await login('priya.raman');
     const home = (await hr.get('/')).text;
@@ -1329,7 +1329,7 @@ describe('Client operations (OPS) tab', () => {
     const ops = (await hr.get('/ops')).text;
     assert.match(ops, /href="\/ops\/weekly"/); assert.match(ops, /href="\/clients"/); assert.doesNotMatch(ops, /href="\/leave"/);
     assert.match(ops, /Client has exited/);
-    for (const [p, rx] of [['/ops/clients', /Partner in charge[\s\S]*Acme Test/], ['/ops/msme', /UDYAM-XX-00-0000001/], ['/ops/access', /Level 5/], ['/ops/access?system=basecamp', /Internal project/], ['/ops/mfa', /Nobody Known/], ['/ops/weekly?team=Venus', /Invoice shared Date/]] as const) {
+    for (const [p, rx] of [['/ops/clients', /Partner in charge[\s\S]*Acme Test/], ['/ops/clients?tab=ops', /UDYAM-XX-00-0000001/], ['/ops/access', /Level 5/], ['/ops/access?system=basecamp', /Internal project/], ['/ops/mfa', /Nobody Known/], ['/ops/weekly?team=Venus', /Invoice shared Date/]] as const) {
       const r = await hr.get(p); assert.equal(r.status, 200, p); assert.match(r.text, rx, p);
     }
     assert.equal((await (await login('anand.krishnan')).get('/ops')).status, 200);
@@ -1396,7 +1396,7 @@ describe('Client operations (OPS) tab', () => {
     const file = Buffer.from(await (await fetch(base + '/ops/clients/export.xlsx', { headers: { cookie: hr.cookie } })).arrayBuffer());
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load(file as any);
     const ws = wb.getWorksheet('Clients')!;
-    assert.deepEqual((ws.getRow(1).values as string[]).slice(1), ['Name', 'Unmaze URL', 'Partner in charge', 'Team', 'Delivery head', 'Project lead', 'Category (A/B/C)', 'Type of services', 'Monthly fees', 'MSME (Yes/No)', 'MSME number']);
+    assert.deepEqual((ws.getRow(1).values as string[]).slice(1), ['Name', 'Unmaze URL', 'Partner in charge', 'Team', 'Delivery head', 'Project lead', 'Category (A/B/C)', 'Type of services', 'Monthly fees', 'Mandate start date', 'MSME (Yes/No)', 'MSME number', 'Type of enterprise', 'MSME certificate copy (Yes/No)', 'Registered name (MSME)']);
     const names = ws.getColumn(1).values as string[];
     assert.ok(names.includes('Acme Test') && !names.includes('Gone Test'), 'exited clients are not in the download');
     const sum = wb.getWorksheet('Fees summary')!; const last = sum.getRow(sum.rowCount);
@@ -1405,7 +1405,7 @@ describe('Client operations (OPS) tab', () => {
     assert.match((row.getCell(5).value as any).formula, /^IFERROR\(VLOOKUP\(D\d+,Lists!/); assert.equal((row.getCell(5).value as any).result, 'Vee Head');
     row.getCell(3).value = 'quinn two'; row.getCell(9).value = 90000;
     const free = names.filter(Boolean).length + 1; // the first empty row, which already carries the delivery head formula
-    ws.getRow(free).values = ['Upload Test', 'https://upload.example.test/', 'Pat One', 'Venus - Vee Head', '', 'lee three', 'a', 'bookkeeping', 'Rs 5,000', 'y', 'UDYAM-XX-00-0000002'];
+    ws.getRow(free).values = ['Upload Test', 'https://upload.example.test/', 'Pat One', 'Venus - Vee Head', '', 'lee three', 'a', 'bookkeeping', 'Rs 5,000', '01 Apr 2026', 'y', 'UDYAM-XX-00-0000002'];
     ws.getRow(free + 1).values = ['Bad Test', 'ftp://x', 'Nobody', '', '', '', 'D', '', { formula: '1+1' }];
     const fd = new FormData(); fd.append('file', new Blob([new Uint8Array(await wb.xlsx.writeBuffer() as ArrayBuffer)]), 'clients.xlsx');
     await hr.get('/ops/clients/import');
@@ -1416,12 +1416,93 @@ describe('Client operations (OPS) tab', () => {
     assert.deepEqual({ ...get('SELECT partner, fees, category FROM ops_client_master WHERE client_id = ?', acme)! }, { partner: 'Quinn Two', fees: 90000, category: 'B' });
     assert.deepEqual({ ...get('SELECT c.status, c.team, m.category, m.service_type, m.fees FROM clients c JOIN ops_client_master m ON m.client_id = c.id WHERE c.name = ?', 'Upload Test')! }, { status: 'New', team: 'Venus', category: 'A', service_type: 'Book keeping', fees: 5000 });
     assert.equal(get('SELECT 1 FROM clients WHERE name = ?', 'Bad Test'), undefined);
-    assert.deepEqual({ ...get('SELECT m.msme, m.msme_number FROM clients c JOIN ops_client_master m ON m.client_id = c.id WHERE c.name = ?', 'Upload Test')! }, { msme: 'Yes', msme_number: 'UDYAM-XX-00-0000002' });
+    assert.deepEqual({ ...get('SELECT e.msme, e.udyam_no, e.legal_name FROM clients c JOIN ops_msme e ON e.client_id = c.id WHERE c.name = ?', 'Upload Test')! }, { msme: 'MSME', udyam_no: 'UDYAM-XX-00-0000002', legal_name: 'Upload Test' });
+    assert.equal(get('SELECT m.mandate_start d FROM clients c JOIN ops_client_master m ON m.client_id = c.id WHERE c.name = ?', 'Upload Test')!.d, '2026-04-01');
     assert.equal((await (await login('rohan.mehta')).get('/ops/clients/export.xlsx')).status, 403);
     await hr.get(`/ops/clients/${acme}`);
     await hr.post(`/ops/clients/${acme}/status`, { to: 'Exit' });
     assert.equal(get('SELECT status FROM clients WHERE id = ?', acme)!.status, 'Exit');
     await hr.post(`/ops/clients/${acme}/status`, { to: 'Existing' });
+  });
+
+  it('keeps MSME details and the mandate start date in the client master, including several entities for one group', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test'), url = `/ops/clients/${acme}`;
+    const entry = () => get('SELECT * FROM ops_msme WHERE client_id = ?', acme)!;
+    assert.equal(entry().legal_name, 'Acme Test Private Limited', 'the register entry is linked to its client by name');
+    const page = (await hr.get(url)).text; assert.match(page, /value="Acme Test Private Limited"/); assert.match(page, /name="mandate_start" type="date"/); assert.match(page, /Certificate copy available/);
+    await hr.post(url, { name: 'Acme Test', mandate_start: '2026-05-04', msme: 'Yes', msme_type: 'Small', msme_cert: 'Yes' });
+    assert.deepEqual([entry().msme, entry().enterprise_type, entry().cert_copy, entry().udyam_no], ['MSME', 'Small', 'Yes', 'UDYAM-XX-00-0000001']);
+    assert.match((await hr.get('/ops/clients')).text, /04 May 2026/);
+    await hr.post(`${url}/entity`, { legal_name: 'Acme Second School', msme: 'No', msme_type: 'NA', msme_number: 'NA', msme_cert: 'NA' });
+    assert.equal(all('SELECT 1 FROM ops_msme WHERE client_id = ?', acme).length, 2);
+    assert.match((await hr.get(url)).text, /2 registered entities[\s\S]*Acme Second School/);
+    assert.match((await hr.follow(await hr.post(url, { name: 'Acme Test', msme: 'No' }))).text, /several registered entities/);
+    // an entry that matches nothing is offered for matching
+    const { id: loose } = run("INSERT INTO ops_msme (legal_name, msme) VALUES ('Unrelated Holdings LLP', 'No')");
+    assert.match((await hr.get('/ops/clients')).text, /not yet matched[\s\S]*Unrelated Holdings LLP/);
+    await hr.post('/ops/clients/msme-links', { [`link_${loose}`]: String(clientId('Gone Test')) });
+    assert.equal(get('SELECT client_id c FROM ops_msme WHERE id = ?', loose)!.c, clientId('Gone Test'));
+  });
+
+  it('moves an older database register into the client master once, matching only what is certain', async () => {
+    const { DatabaseSync } = await import('node:sqlite'); const { migrateMsmeIntoClientMaster } = await import('../src/db.ts');
+    const d = new DatabaseSync(':memory:');
+    d.exec(`CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE ops_msme (id INTEGER PRIMARY KEY, legal_name TEXT UNIQUE, msme TEXT, enterprise_type TEXT, udyam_no TEXT, cert_copy TEXT);
+      CREATE TABLE ops_client_master (client_id INTEGER PRIMARY KEY, msme TEXT, msme_number TEXT);
+      INSERT INTO clients VALUES (1, 'Northwind'), (2, 'Lumen'), (3, 'AB'), (4, 'Typed Only');
+      INSERT INTO ops_msme (legal_name, msme) VALUES ('NORTHWIND TRADERS PRIVATE LIMITED', 'MSME'), ('Green Lumen Schools', 'No'), ('AB Services', 'No');
+      INSERT INTO ops_client_master VALUES (4, 'Yes', 'UDYAM-XX-00-0000009');`);
+    assert.equal(migrateMsmeIntoClientMaster(d, ':memory:'), true); assert.equal(migrateMsmeIntoClientMaster(d, ':memory:'), false);
+    assert.deepEqual(d.prepare('SELECT legal_name, client_id FROM ops_msme ORDER BY id').all().map((r: any) => [r.legal_name, r.client_id]),
+      [['NORTHWIND TRADERS PRIVATE LIMITED', 1], ['Green Lumen Schools', null], ['AB Services', null], ['Typed Only', 4]]);
+    d.close();
+  });
+
+  it('shows the directory and the client master in both tabs, and staffs a client from the directory', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test'), sneha = id('sneha.pillai');
+    const ops = (await hr.get('/ops')).text;
+    assert.match(ops, /href="\/directory\?tab=ops"/); assert.match(ops, /href="\/ops\/onboarding"[\s\S]*href="\/clients"/); assert.doesNotMatch(ops, /href="\/ops\/msme"/);
+    const inOps = (await hr.get('/directory?tab=ops')).text; assert.match(inOps, /href="\/ops\/weekly"/); assert.match((await hr.get(`/directory/${sneha}`)).text, /href="\/ops\/weekly"/, 'stays in the tab it was opened from');
+    const home = (await hr.get('/')).text; assert.match(home, /href="\/ops\/clients\?tab=hr"/);
+    const master = (await hr.get('/ops/clients?tab=hr')).text; assert.match(master, /href="\/leave"/); assert.doesNotMatch(master, /href="\/ops\/weekly"/);
+    assert.match((await hr.get('/clients')).text, /name="employee_id"[\s\S]*Sneha Pillai/);
+    await hr.post('/clients/staff', { client_id: String(acme), employee_id: String(sneha), level: '3', assigned: 'yes' });
+    assert.deepEqual({ ...get('SELECT assigned, access_level, access_granted FROM client_staff WHERE client_id = ? AND employee_id = ?', acme, sneha)! }, { assigned: 1, access_level: 3, access_granted: 1 });
+    assert.equal(get("SELECT v.value FROM ops_access_cell v JOIN ops_access_col k ON k.id = v.col_id JOIN ops_access_row r ON r.id = v.row_id WHERE r.system = 'unmaze' AND r.client_id = ? AND k.employee_id = ?", acme, sneha)!.value, 'Level 3');
+    assert.equal((await (await login('rohan.mehta')).post('/clients/staff', { client_id: String(acme), employee_id: String(sneha), level: '6' })).status, 403);
+  });
+
+  it('keeps a client onboarding checklist, signs it off only when complete and prints it', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test'), url = `/ops/onboarding/${acme}`, by = String(id('priya.raman'));
+    const signed = () => get("SELECT signed_on s FROM ops_signoff WHERE client_id = ? AND kind = 'onboarding'", acme)?.s ?? null;
+    const page = (await hr.get(url)).text; for (const t of ['Engagement letter sharing with client', 'Obtaining signed engagement letter', 'Scope of Work', 'NDA clause']) assert.ok(page.includes(t), t);
+    await hr.post(`${url}/signoff`, { signed_by: by, signed_on: today() }); assert.equal(signed(), null, 'not while items are pending');
+    await hr.post(url, { status_el_shared: 'done', status_el_signed: 'done', status_el_scope: 'done', status_el_fee: 'done', status_el_nda: 'na', comment_el_fee: 'PRIVATECOMMENT', new_label_0: 'KYC documents', new_status_0: 'done' });
+    await hr.post(`${url}/signoff`, { signed_by: by, signed_on: today() }); assert.equal(signed(), today());
+    const print = (await hr.get(`${url}/print`)).text; assert.match(print, /Client onboarding checklist[\s\S]*KYC documents[\s\S]*Sign Off/); assert.match(print, /PRIVATECOMMENT/); assert.doesNotMatch(print, /Draft/);
+    await hr.post(url, { comment_el_scope: 'changed' }); assert.equal(signed(), null, 'a change removes the sign-off');
+    await hr.post(url, { comment_el_scope: 'password: hunter2' }); assert.equal(get("SELECT comment c FROM ops_check WHERE client_id = ? AND item = 'el_scope'", acme)!.c, 'changed');
+    assert.ok(!JSON.stringify(all("SELECT detail FROM audit_log WHERE action LIKE 'ops.checklist%'")).includes('PRIVATECOMMENT'));
+  });
+
+  it('lists every access on the exit form and signs off only when all of it is removed', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test'), url = `/ops/exit/${acme}`, sneha = id('sneha.pillai'), rohan = id('rohan.mehta'), by = String(id('priya.raman'));
+    run("INSERT INTO employee_setup (employee_id, item, status, data, updated_by, updated_at) VALUES (?, 'dropbox', 'done', ?, ?, ?) ON CONFLICT(employee_id, item) DO UPDATE SET data = excluded.data", sneha, JSON.stringify({ folders: 'Acme Test; Other Folder' }), id('priya.raman'), today());
+    const page = (await hr.get(url)).text;
+    for (const v of [`unmaze|${rohan}`, `basecamp|${rohan}`, `unmaze|${sneha}`, `staffing|${sneha}`, `dropbox|${sneha}`]) assert.ok(page.includes(`value="${v}"`), v);
+    await hr.post(url, { exit_date: today(), status_unmaze: 'done', status_basecamp: 'done', status_dropbox: 'done' });
+    await hr.post(`${url}/signoff`, { signed_by: by, signed_on: today() });
+    assert.equal(get('SELECT status FROM clients WHERE id = ?', acme)!.status, 'Existing', 'not while access remains');
+    const keys = [...(await hr.get(url)).text.matchAll(/name="rm" value="([^"]+)"/g)].map((m) => m[1]);
+    await hr.post(`${url}/remove`, { rm: keys });
+    assert.doesNotMatch((await hr.get(url)).text, /name="rm"/);
+    assert.equal(get('SELECT 1 FROM client_staff WHERE client_id = ? AND (assigned = 1 OR access_level IS NOT NULL OR access_granted = 1)', acme), undefined);
+    assert.equal(get("SELECT 1 FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id WHERE r.client_id = ? AND (v.value = 'Y' OR v.value LIKE 'Level%')", acme), undefined);
+    assert.equal(JSON.parse(get("SELECT data FROM employee_setup WHERE employee_id = ? AND item = 'dropbox'", sneha)!.data).folders, 'Other Folder');
+    await hr.post(`${url}/signoff`, { signed_by: by, signed_on: today() });
+    assert.equal(get('SELECT status FROM clients WHERE id = ?', acme)!.status, 'Exit');
+    assert.match((await hr.get(`${url}/print`)).text, /Client exit form[\s\S]*Employee access removed[\s\S]*Sneha Pillai/);
+    assert.equal((await (await login('rohan.mehta')).post(`${url}/remove`, { rm: keys })).status, 403);
   });
 });
 

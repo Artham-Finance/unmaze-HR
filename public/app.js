@@ -85,5 +85,10 @@ document.addEventListener('submit', function (e) {
     });
   });
 })();
-// Print buttons (the BGV report page).
+// "Tick all" at the head of a column of checkboxes (access to remove on the client exit form).
+document.addEventListener('change', function (e) {
+  var all = e.target.getAttribute && e.target.getAttribute('data-tick-all'); if (!all || !e.target.form) return;
+  e.target.form.querySelectorAll('input[type="checkbox"][name="' + all + '"]').forEach(function (b) { b.checked = e.target.checked; });
+});
+// Print buttons (the report pages).
 document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('[data-print]')) window.print(); });

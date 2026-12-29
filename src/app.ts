@@ -25,6 +25,7 @@ import { skillsRouter } from './routes/skills.ts';
 import { ismsRouter } from './routes/isms.ts';
 import { opsRouter } from './routes/ops.ts';
 import { opsClientsRouter } from './routes/opsclients.ts';
+import { opsChecklistRouter } from './routes/opschecklists.ts';
 import { ismsOpsRouter } from './routes/isms-ops.ts';
 
 export function buildApp() {
@@ -70,6 +71,7 @@ export function buildApp() {
   app.use(trainingRouter);
   app.use(skillsRouter);
   app.use(opsClientsRouter);
+  app.use(opsChecklistRouter);
   app.use(opsRouter);
   app.use(ismsRouter);
   app.use(ismsOpsRouter);

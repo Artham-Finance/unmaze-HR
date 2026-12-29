@@ -1,12 +1,13 @@
 // Registers that come from the company's "Employee Database" workbook: HR record checklist, employee-file compliance, clients & staffing,
 // conduct records, exits, job descriptions, IT escalation matrix, training feedback and plan, plus the profile card shown to HR.
 import { Router } from 'express';
-import { all, get, run } from '../db.ts';
+import { all, get, run, tx } from '../db.ts';
+import { syncMatrixLevel } from '../opsimport.ts';
 import { audit } from '../audit.ts';
 import { can, isHR } from '../rbac.ts';
 import { needPerm, render, back, S, I, oneOf, body } from '../http.ts';
 import { html, table, form, input, select, textarea, button, statusBadge, fmtDate } from '../views.ts';
-import { fullName } from '../lib.ts';
+import { fullName, activeEmployees } from '../lib.ts';
 import { today, isDate, iso, addMonths } from '../clock.ts';
 import type { Request } from 'express';
 
@@ -83,17 +84,43 @@ hropsRouter.get('/clients', needPerm('clients.view'), (req, res) => {
   const hr = isHR(req.user);
   res.send(render(req, 'Clients & staffing', html`
   <p class="muted">Which team serves which client, who is assigned (● = assigned in the recruitment tracker) and each person's access level on the client's Unmaze site (L1–L6).</p>
+  ${can(req.user, 'ops.manage') ? html`<div class="card"><h2>Staff a client</h2>${form(req.sess!.csrf, '/clients/staff', html`<div class="grid2">
+    ${select('client_id', 'Client', clients.filter((c) => c.status !== 'Exit').map((c) => [c.id, c.name] as [number, string]), I(req.query.client) ?? '', { blank: '—', required: true })}
+    ${select('employee_id', 'Employee (from the directory)', activeEmployees().map((e) => [e.id, `${fullName(e)} · ${e.designation} · ${e.code}`] as [number, string]), '', { blank: '—', required: true })}
+    ${select('level', 'Unmaze access level', [['none', 'No access'], ...[1, 2, 3, 4, 5, 6].map((n) => [String(n), `Level ${n}`] as [string, string])], '', { blank: 'Leave as it is' })}
+    ${select('assigned', 'Assigned to the client', [['yes', 'Yes'], ['no', 'No']], '', { blank: 'Leave as it is' })}</div>${button('Save', 'primary')}`)}</div>` : ''}
   ${teams.map((t) => {
     const cs = clients.filter((c) => (c.team ?? 'Unassigned') === t);
     const cols = new Map<string, string>();
     for (const c of cs) for (const s of staff.filter((x) => x.client_id === c.id)) cols.set(s.employee_id ? 'e' + s.employee_id : 'r' + s.resource, s.employee_id ? fullName(s) : String(s.resource));
     const keys = [...cols.keys()].sort((a, b) => cols.get(a)!.localeCompare(cols.get(b)!));
     const members = roster.filter((e) => e.team === t);
+    const heading = (k: string) => (k[0] === 'e' ? html`<a href="/directory/${k.slice(1)}">${cols.get(k)!}</a>` : cols.get(k)!);
     return html`<div class="card"><h2>${t === 'Unassigned' ? 'Clients without a team' : `Team ${t}`} <small class="muted">${cs.length} client(s)${members.length ? ` · members: ${members.map((m) => fullName(m)).join(', ')}` : ''}</small></h2>
-    ${table(['Client', 'Status', ...(hr ? ['Site'] : []), ...keys.map((k) => cols.get(k)!)], cs.map((c) => [c.name, statusBadge(c.status === 'Existing' ? 'active' : c.status === 'Exit' ? 'closed' : 'pending'), ...(hr ? [c.url ? html`<small>${c.url}</small>` : '—'] : []),
+    ${table(['Client', 'Status', ...(hr ? ['Site'] : []), ...keys.map(heading)], cs.map((c) => [c.name, statusBadge(c.status === 'Existing' ? 'active' : c.status === 'Exit' ? 'closed' : 'pending'), ...(hr ? [c.url ? html`<small>${c.url}</small>` : '—'] : []),
       ...keys.map((k) => { const s = staff.find((x) => x.client_id === c.id && (k[0] === 'e' ? x.employee_id === Number(k.slice(1)) : x.employee_id == null && x.resource === k.slice(1)));
         return s ? `${s.assigned ? '●' : ''}${s.access_level != null ? ` L${s.access_level}` : s.access_granted && !s.assigned ? '✓' : ''}`.trim() : ''; })]), { empty: 'No clients.' })}</div>`;
   })}`, { classification: 'Confidential', wide: true }));
+});
+
+/** One person on one client. A level or "assigned" left as it is keeps the saved value; a line with neither is removed. The Unmaze access matrix follows the level. */
+hropsRouter.post('/clients/staff', needPerm('ops.manage'), (req, res) => {
+  const b = body(req), c = get("SELECT id, name FROM clients WHERE id = ? AND status != 'Exit'", I(b.client_id)), e = get("SELECT id, first_name, last_name FROM employees WHERE id = ? AND status != 'left'", I(b.employee_id));
+  if (!c || !e) return back(req, res, '/clients', 'Choose a client and an employee.', 'err');
+  const page = `/clients?client=${c.id}`, level = oneOf(b.level, ['none', '1', '2', '3', '4', '5', '6'] as const), assigned = oneOf(b.assigned, ['yes', 'no'] as const);
+  if (!level && !assigned) return back(req, res, page, 'Choose an access level or whether the person is assigned.', 'err');
+  const cur = get('SELECT * FROM client_staff WHERE client_id = ? AND employee_id = ?', c.id, e.id);
+  const nextLevel = level ? (level === 'none' ? null : Number(level)) : cur?.access_level ?? null;
+  const nextAssigned = assigned ? (assigned === 'yes' ? 1 : 0) : cur?.assigned ?? 0;
+  const granted = level ? (nextLevel === null ? 0 : 1) : cur?.access_granted ?? 0;
+  tx(() => {
+    if (!nextAssigned && nextLevel === null && !granted) run('DELETE FROM client_staff WHERE client_id = ? AND employee_id = ?', c.id, e.id);
+    else if (cur) run('UPDATE client_staff SET assigned = ?, access_level = ?, access_granted = ? WHERE id = ?', nextAssigned, nextLevel, granted, cur.id);
+    else run('INSERT INTO client_staff (client_id, employee_id, assigned, access_level, access_granted) VALUES (?,?,?,?,?)', c.id, e.id, nextAssigned, nextLevel, granted);
+    if (level) syncMatrixLevel(c.id, e.id, fullName(e), nextLevel);
+    audit(req, 'ops.client_staffed', 'client', c.id, { employee: e.id, level: level ?? null, assigned: assigned ?? null });
+  });
+  back(req, res, page, `${fullName(e)} saved for ${c.name}.`);
 });
 
 /* ---------- conduct records (disciplinary, absconding) ---------- */

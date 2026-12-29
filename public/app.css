@@ -109,3 +109,4 @@ details.multi { border:1px solid #cfd5df; border-radius:6px; background:#fff; } 
 .refline { display:flex; flex-wrap:wrap; gap:.6rem 1.8rem; margin:.4rem 0; } .refline dt { font-size:.75rem; color:var(--muted); } .refline dd { margin:0; font-weight:600; }
 .btn .ico { width:1.05em; height:1.05em; vertical-align:-.18em; fill:none; stroke:currentColor; stroke-width:2; stroke-linejoin:round; }
 .printbar { float:right; margin:0 0 .5rem 1rem; }
+table.checklist td:first-child, table.checklist th:first-child { width:4.5rem; } table.checklist td:nth-child(3), table.checklist th:nth-child(3) { width:11rem; } table.checklist input, table.checklist select { margin:0; }
