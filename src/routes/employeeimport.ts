@@ -4,8 +4,8 @@ import { Router } from 'express';
 import ExcelJS from 'exceljs';
 import { all, get, tx } from '../db.ts';
 import { audit } from '../audit.ts';
-import { needPerm, render, back, S, I, body } from '../http.ts';
-import { html, table, form, select, button, opts } from '../views.ts';
+import { needPerm, render, back, S, I, B, body } from '../http.ts';
+import { html, table, form, select, checkbox, button, opts } from '../views.ts';
 import { fullName, createEmployee, startChecklist } from '../lib.ts';
 import { validateUpload } from '../uploads.ts';
 import { isDate, iso } from '../clock.ts';
@@ -103,7 +103,7 @@ employeeImportRouter.get('/directory/import-employees', needPerm('employee.manag
   res.send(render(req, 'Add employees from Excel', html`<div class="card"><ol><li><a class="btn" href="/directory/import-employees/template.xlsx">Download the Excel template</a></li><li>Fill one row per new person (the sheet "How to fill" explains each column).</li><li>Upload it below and check the preview. Nothing is created until you confirm.</li></ol>
   ${form(req.sess!.csrf, '/directory/import-employees/preview', html`<label class="f"><span>Excel file (.xlsx) <b class="req">*</b></span><input type="file" name="file" accept=".xlsx" required></label>
   ${select('template_id', 'Start an onboarding checklist for each new person (optional)', tpls.map((t) => [t.id, t.name] as [number, string]), '', { blank: '— none —' })}${button('Preview', 'primary')}`, { multipart: true })}
-  <p class="muted small">Each person gets a one-time temporary password, shown once after you confirm, and must change it at first sign-in. People are created with the role employee or manager only.</p></div>`));
+  <p class="muted small">Sign-in access is optional: you choose on the preview page. People are created with the role employee or manager only.</p></div>`));
 });
 
 employeeImportRouter.post('/directory/import-employees/preview', needPerm('employee.manage'), async (req, res) => {
@@ -114,7 +114,7 @@ employeeImportRouter.post('/directory/import-employees/preview', needPerm('emplo
   const checked = checkRows(rows); const ok = checked.filter((r) => !r.errors.length).length; const tpl = I(body(req).template_id);
   audit(req, 'employee.import_previewed', 'employee', 0, { rows: rows.length, ready: ok });
   res.send(render(req, 'Preview: add employees', html`<div class="card"><p><b>${ok}</b> ready to create, ${checked.length - ok} skipped. Nothing has been created yet.</p>${resultTable(checked)}
-  ${ok ? form(req.sess!.csrf, '/directory/import-employees/apply', html`<input type="hidden" name="rows" value="${JSON.stringify(rows)}"><input type="hidden" name="template_id" value="${tpl ?? ''}">${button(`Create ${ok} employee(s)`, 'primary')}`, { confirm: `Create ${ok} employee account(s)? Each gets a one-time temporary password.` }) : html`<p class="muted">Nothing can be created. Fix the sheet and upload it again.</p>`}
+  ${ok ? form(req.sess!.csrf, '/directory/import-employees/apply', html`<input type="hidden" name="rows" value="${JSON.stringify(rows)}"><input type="hidden" name="template_id" value="${tpl ?? ''}"><p>${checkbox('sign_in', 'Give these people sign-in access to this app now (creates temporary passwords)')}</p><p class="muted small">Leave it unticked to add the records only: they cannot sign in until you give access from their page.</p>${button(`Create ${ok} employee(s)`, 'primary')}`, { confirm: `Create ${ok} employee record(s)?` }) : html`<p class="muted">Nothing can be created. Fix the sheet and upload it again.</p>`}
   <p><a href="/directory/import-employees">← Upload a different file</a></p></div>`, { classification: 'Confidential' }));
 });
 
@@ -125,15 +125,15 @@ employeeImportRouter.post('/directory/import-employees/apply', needPerm('employe
   const checked = checkRows(rows); const good = checked.filter((r) => !r.errors.length); const tpl = I(body(req).template_id); const u = req.user!;
   if (tpl && !get('SELECT 1 FROM checklist_templates WHERE id = ? AND kind = \'onboarding\' AND active = 1', tpl)) return back(req, res, '/directory/import-employees', 'Unknown onboarding checklist.', 'err');
   const actor = { id: u.id, label: `${u.first_name} ${u.last_name} <${u.email}>`, ip: req.ip };
-  const made: Array<{ r: Checked; id: number; temp: string; code: string }> = [];
+  const made: Array<{ r: Checked; id: number; temp: string; code: string }> = []; const signIn = B(body(req).sign_in);
   tx(() => { for (const r of good) {
-    const c = createEmployee({ first_name: r.first_name, last_name: r.last_name, email: r.email, designation: r.designation, department: r.department, location: r.location || 'Chennai', employment_type: r.employment_type, join_date: r.join_date, manager_id: r.manager_id, role: r.role as any }, actor);
+    const c = createEmployee({ first_name: r.first_name, last_name: r.last_name, email: r.email, designation: r.designation, department: r.department, location: r.location || 'Chennai', employment_type: r.employment_type, join_date: r.join_date, manager_id: r.manager_id, role: r.role as any }, actor, undefined, signIn);
     if (tpl) startChecklist(c.id, tpl, r.join_date, { id: u.id, label: u.email, ip: req.ip }, u.id);
     made.push({ r, ...c, code: get<any>('SELECT code FROM employees WHERE id = ?', c.id)!.code });
   } });
-  audit(req, 'employee.import_created', 'employee', 0, { created: made.length, skipped: checked.length - made.length, onboarding_template: tpl ?? null, at: iso() });
+  audit(req, 'employee.import_created', 'employee', 0, { created: made.length, skipped: checked.length - made.length, onboarding_template: tpl ?? null, sign_in: signIn, at: iso() });
   res.send(render(req, 'Employees created', html`<div class="card"><p><b>${made.length}</b> employee(s) created${checked.length - made.length ? `; ${checked.length - made.length} skipped` : ''}.</p>
-  ${table(['Code', 'Name', 'Work email', 'One-time temporary password'], made.map((m) => [m.code, html`<a href="/directory/${m.id}">${m.r.first_name} ${m.r.last_name}</a>`, m.r.email, html`<code>${m.temp}</code>`]), { empty: 'No one was created.' })}
-  <p class="muted small">These passwords are shown only now. Share each through a secure channel, never together with the username in one message. Each person must change theirs at first sign-in.</p><p><a class="btn" href="/directory">Back to the directory</a></p></div>`, { classification: 'Confidential' }));
+  ${table(['Code', 'Name', 'Work email', ...(signIn ? ['One-time temporary password'] : [])], made.map((m) => [m.code, html`<a href="/directory/${m.id}">${m.r.first_name} ${m.r.last_name}</a>`, m.r.email, ...(signIn ? [html`<code>${m.temp}</code>`] : [])]), { empty: 'No one was created.' })}
+  <p class="muted small">${signIn ? 'These passwords are shown only now. Share each through a secure channel, never together with the username in one message. Each person must change theirs at first sign-in.' : 'No sign-in access was given: none of these people can use this app. When you are ready, open a person and choose Give sign-in access.'}</p><p><a class="btn" href="/directory">Back to the directory</a></p></div>`, { classification: 'Confidential' }));
 });
 void opts;

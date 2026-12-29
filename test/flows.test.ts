@@ -258,7 +258,7 @@ describe('Directory, org chart and joiner-mover-leaver', () => {
   });
   it('joiner: HR creates an employee, onboarding tasks are assigned to the right owners, and completion closes the case', async () => {
     const hr = await login('priya.raman'); const tpl = get<{ id: number }>("SELECT id FROM checklist_templates WHERE kind='onboarding'")!.id;
-    const created = await hr.post('/directory', { first_name: 'Tara', last_name: 'Menon', email: 'tara.menon@urbanhabitat.test', designation: 'Analyst', department: 'Advisory', location: 'Chennai', employment_type: 'Full-time', join_date: today(), manager_id: String(id('anand.krishnan')), role: 'employee', template_id: String(tpl) });
+    const created = await hr.post('/directory', { first_name: 'Tara', last_name: 'Menon', email: 'tara.menon@urbanhabitat.test', designation: 'Analyst', department: 'Advisory', location: 'Chennai', employment_type: 'Full-time', join_date: today(), manager_id: String(id('anand.krishnan')), role: 'employee', template_id: String(tpl), sign_in: '1' });
     assert.equal(created.status, 200); const tmpPw = /<code>([^<]+)<\/code>/.exec(created.text)![1].replace(/&amp;/g, '&'); assert.ok(tmpPw.length >= 16);
     const tid = id('tara.menon'); const kase = get('SELECT * FROM checklist_cases WHERE employee_id = ?', tid)!;
     const tasks = all('SELECT * FROM checklist_tasks WHERE case_id = ?', kase.id); assert.ok(tasks.length >= 10);
@@ -499,12 +499,27 @@ describe('Directory: add employees from Excel', () => {
     assert.match(pv.text, /<b>1<\/b> ready to create, 4 skipped/); assert.match(pv.text, /already belongs to someone/); assert.match(pv.text, /not a valid date/); assert.match(pv.text, /HR role cannot be granted/); assert.match(pv.text, /was not found among current staff/);
     assert.equal(get('SELECT COUNT(*) n FROM employees')!.n, before, 'preview creates nothing');
     const rows = /name="rows" value="([^"]+)"/.exec(pv.text)![1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-    const done = await hr.post('/directory/import-employees/apply', { rows, template_id: '' }); assert.match(done.text, /<b>1<\/b> employee\(s\) created/); assert.match(done.text, /<code>[^<]{12,}<\/code>/);
+    const done = await hr.post('/directory/import-employees/apply', { rows, template_id: '', sign_in: '1' }); assert.match(done.text, /<b>1<\/b> employee\(s\) created/); assert.match(done.text, /<code>[^<]{12,}<\/code>/);
     const a = get('SELECT * FROM employees WHERE email = ?', 'asha.rao@urbanhabitat.test')!;
     assert.equal(a.role, 'employee'); assert.equal(a.employment_type, 'Part-time'); assert.equal(a.must_change_pw, 1); assert.equal(a.join_date, '2026-07-01'); assert.ok(a.manager_id, 'manager matched by name');
     assert.equal(get('SELECT COUNT(*) n FROM employees')!.n, before + 1);
     assert.equal(get('SELECT COUNT(*) n FROM employees WHERE email IN (?,?,?)', 'bad.date@urbanhabitat.test', 'too.powerful@urbanhabitat.test', 'lost.mgr@urbanhabitat.test')!.n, 0);
     assert.match((await hr.post('/directory/import-employees/preview', {})).text + '', /./); // a non-multipart post must not crash the server
+  });
+});
+
+describe('Directory: sign-in access is optional', () => {
+  it('records can be added without a password, and access given later', async () => {
+    const hr = await login('priya.raman'); const email = 'noaccess.person@urbanhabitat.test';
+    const made = await hr.post('/directory', { first_name: 'Noaccess', last_name: 'Person', email, designation: 'Analyst', department: 'Test', location: 'Chennai', employment_type: 'Full-time', join_date: today(), manager_id: '', role: 'employee', template_id: '' });
+    assert.equal(made.status, 200); assert.match(made.text, /No sign-in access was given/); assert.doesNotMatch(made.text, /<code>/);
+    const e = get<any>('SELECT * FROM employees WHERE email = ?', email)!; assert.equal(e.pw_hash, null);
+    assert.equal(get<any>('SELECT COUNT(*) n FROM password_history WHERE employee_id = ?', e.id)!.n, 0);
+    resetRateLimit(); const c = new Client(); assert.equal((await c.req('POST', '/login', { email, password: 'Anything-At-All-1!' }, { noCsrf: true })).status, 401);
+    assert.match((await hr.get(`/directory/${e.id}`)).text, /Give sign-in access/);
+    const given = await hr.post(`/directory/${e.id}/reset-password`); const pw = /<code>([^<]+)<\/code>/.exec(given.text)![1].replace(/&amp;/g, '&');
+    assert.ok(get('SELECT 1 FROM audit_log WHERE action = \'auth.sign_in_granted\''));
+    resetRateLimit(); const c2 = new Client(); await c2.req('POST', '/login', { email, password: pw }, { noCsrf: true }); assert.equal((await c2.get('/leave')).loc, '/account/password');
   });
 });
 

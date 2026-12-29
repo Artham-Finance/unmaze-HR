@@ -147,6 +147,9 @@ with comments, sign-off and a printout. **Client exit** has its own checklist an
 in the access matrices, client staffing and joining set-up sheets. Ticking a line as removed updates those records only, so remove the access
 in the system itself first. The exit can be signed off (which marks the client exited) only when nothing is left.
 
+**Sign-in access is optional** when HR adds employees (one at a time or from Excel). Unticked, the record is created with no password, so the person
+cannot sign in; **Give sign-in access** on their page issues a temporary password later.
+
 **Clients & staffing:** managers and HR pick an employee from the directory to set their Unmaze level or assignment on a client.
 
 Load or refresh it from the "Client Operations - Database" workbook (a database backup is written first; re-running replaces app edits

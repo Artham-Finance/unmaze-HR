@@ -51,16 +51,17 @@ export function nextEmpCode() {
   return 'UH-' + String(m + 1).padStart(4, '0');
 }
 /** Creates the employee with a temporary password (must change on first login). Returns id and the one-time password. */
-export function createEmployee(n: NewEmployee, actor: Actor, password?: string) {
+/** With signIn false the person is on the records but has no password, so cannot sign in until HR gives access from their page. */
+export function createEmployee(n: NewEmployee, actor: Actor, password?: string, signIn = true) {
   return tx(() => {
     const r = run(`INSERT INTO employees (code, first_name, last_name, email, designation, department, location, employment_type, join_date, manager_id, role, status, must_change_pw, created_at, phone_enc, address_enc, dob_enc, emergency_enc)
       VALUES (?,?,?,?,?,?,?,?,?,?,?, 'active', 1, ?, ?,?,?,?)`,
       n.code ?? nextEmpCode(), n.first_name, n.last_name, n.email.toLowerCase(), n.designation, n.department, n.location ?? 'Chennai', n.employment_type ?? 'Full-time', n.join_date, n.manager_id ?? null, n.role ?? 'employee', iso(),
       ...Object.values(encPersonal(n)));
-    const temp = password ?? generateTempPassword();
-    setPassword(r.id, temp, true);
+    const temp = signIn ? password ?? generateTempPassword() : '';
+    if (signIn) setPassword(r.id, temp, true);
     jml(r.id, 'joiner', `Account created with role ${n.role ?? 'employee'}; access to be provisioned per onboarding checklist`, false);
-    audit(actor, 'employee.created', 'employee', r.id, { role: n.role ?? 'employee', department: n.department });
+    audit(actor, 'employee.created', 'employee', r.id, { role: n.role ?? 'employee', department: n.department, sign_in: signIn });
     return { id: r.id, temp };
   });
 }

@@ -7,8 +7,8 @@ import { identityCard } from './emailimport.ts';
 import { all, get, run, tx } from '../db.ts';
 import { audit, changes } from '../audit.ts';
 import { can, canSeePersonal, isHR, isManagerOf } from '../rbac.ts';
-import { needPerm, render, back, notFound, forbidden, S, I, oneOf, body, idParam } from '../http.ts';
-import { html, raw, table, form, input, select, button, statusBadge, classBadge, fmtDate, opts, esc } from '../views.ts';
+import { needPerm, render, back, notFound, forbidden, S, I, B, oneOf, body, idParam } from '../http.ts';
+import { html, raw, table, form, input, select, checkbox, button, statusBadge, classBadge, fmtDate, opts, esc } from '../views.ts';
 import { fullName, empOptions, personal, encPersonal, createEmployee, startChecklist, jml, deactivateEmployee, activeEmployees, nextEmpCode, PII_FIELDS } from '../lib.ts';
 import { bgvExport } from './bgv.ts';
 import { joiningSheets } from './setupsheets.ts';
@@ -74,8 +74,9 @@ directoryRouter.get('/directory/new', needPerm('employee.manage'), (req, res) =>
   ${input('designation', 'Designation', '', { required: true })}${input('department', 'Department', '', { required: true })}${input('location', 'Location', 'Chennai')}
   ${select('employment_type', 'Employment type', opts(EMP_TYPES), 'Full-time')}${input('join_date', 'Join date', today(), { type: 'date', required: true })}
   ${select('manager_id', 'Reporting manager', managers, '', { blank: '— none —' })}${select('role', 'App role (least privilege: default employee)', opts(ROLES), 'employee')}
-  ${select('template_id', 'Onboarding checklist', tpls, tpls[0]?.[0] ?? '', { blank: 'None' })}</div>${button('Create employee', 'primary')}`)}
-  <p class="muted small">A temporary password is generated and shown once; the employee must change it at first sign-in. Access is provisioned through the onboarding checklist (joiner process).</p></div>`));
+  ${select('template_id', 'Onboarding checklist', tpls, tpls[0]?.[0] ?? '', { blank: 'None' })}</div>
+  <p>${checkbox('sign_in', 'Give sign-in access to this app now (creates a temporary password)')}</p>${button('Create employee', 'primary')}`)}
+  <p class="muted small">Leave the box unticked to keep the record only: the person cannot sign in. Access can be given later from their page. Access to other systems is provisioned through the onboarding checklist.</p></div>`));
 });
 
 directoryRouter.post('/directory', needPerm('employee.manage'), (req, res) => {
@@ -85,13 +86,15 @@ directoryRouter.post('/directory', needPerm('employee.manage'), (req, res) => {
   if (!n.first_name || !n.last_name || !n.designation || !n.department || !EMAIL.test(n.email) || !isDate(n.join_date)) return back(req, res, '/directory/new', 'Please complete all required fields with valid values.', 'err');
   if (get('SELECT 1 FROM employees WHERE email = ?', n.email)) return back(req, res, '/directory/new', 'An employee with that email already exists.', 'err');
   if (n.manager_id && !get('SELECT 1 FROM employees WHERE id = ? AND status != \'left\'', n.manager_id)) return back(req, res, '/directory/new', 'Invalid manager.', 'err');
-  const { id, temp } = createEmployee({ ...n, manager_id: n.manager_id }, { id: req.user!.id, label: `${req.user!.first_name} ${req.user!.last_name} <${req.user!.email}>`, ip: req.ip });
+  const signIn = B(b.sign_in);
+  const { id, temp } = createEmployee({ ...n, manager_id: n.manager_id }, { id: req.user!.id, label: `${req.user!.first_name} ${req.user!.last_name} <${req.user!.email}>`, ip: req.ip }, undefined, signIn);
   if (n.manager_id && n.role === 'employee') { /* employees keep least-privilege role; manager rights are granted explicitly */ }
   const tpl = I(b.template_id);
   let caseId: number | null = null;
   if (tpl) caseId = startChecklist(id, tpl, n.join_date, { id: req.user!.id, label: req.user!.email, ip: req.ip }, req.user!.id);
   res.send(render(req, 'Employee created', html`<div class="card"><p><b>${n.first_name} ${n.last_name}</b> (${n.email}) has been created.</p>
-  <p>One-time temporary password (shown only now): <code>${temp}</code></p><p class="muted small">Share through a secure channel. The employee must change it at first sign-in. Never email or chat it together with the username.</p>
+  ${signIn ? html`<p>One-time temporary password (shown only now): <code>${temp}</code></p><p class="muted small">Share through a secure channel. The employee must change it at first sign-in. Never email or chat it together with the username.</p>`
+    : html`<p>No sign-in access was given, so they cannot use this app. When you are ready, open their profile and choose <b>Give sign-in access</b>.</p>`}
   <p><a class="btn" href="/directory/${id}">Open profile</a> ${caseId ? html`<a class="btn" href="/onboarding/cases/${caseId}">Open onboarding checklist</a>` : ''}</p></div>`, { classification: 'Confidential' }));
 });
 
@@ -118,7 +121,7 @@ directoryRouter.get('/directory/:id', needPerm('dir.view'), (req, res) => {
     <p class="muted small">Stored encrypted. Only you and HR can see these fields.</p></div>` : '';
   const onboardingCard = isHR(u) || id === u.id || e.manager_id === u.id ? html`<div class="card"><h2>Onboarding</h2>${joiningSheets(u, e, false)}</div>` : '';
   const hrActions = hr && e.status !== 'left' ? html`<div class="card"><h2>HR actions</h2>
-    <div class="actions">${form(req.sess!.csrf, `/directory/${id}/reset-password`, button('Reset password'), { cls: 'inline', confirm: 'Generate a new temporary password and sign this user out?' })}
+    <div class="actions">${form(req.sess!.csrf, `/directory/${id}/reset-password`, button(e.pw_hash ? 'Reset password' : 'Give sign-in access'), { cls: 'inline', confirm: e.pw_hash ? 'Generate a new temporary password and sign this user out?' : 'Create a temporary password so this person can sign in?' })}
     ${config.mfaEnabled ? form(req.sess!.csrf, `/directory/${id}/reset-mfa`, button('Reset MFA'), { cls: 'inline', confirm: 'Reset two-step verification for this user?' }) : ''}
     ${form(req.sess!.csrf, `/directory/${id}/unlock`, button('Unlock account'), { cls: 'inline' })}
     <a class="btn" href="/directory/${id}/export">Download personal-data export (JSON)</a>
@@ -131,7 +134,7 @@ directoryRouter.get('/directory/:id', needPerm('dir.view'), (req, res) => {
   <dl class="kv"><dt>Employee code</dt><dd>${e.code}</dd><dt>Work email</dt><dd>${e.email}</dd><dt>Location</dt><dd>${e.location}</dd><dt>Type</dt><dd>${e.employment_type}</dd><dt>Joined</dt><dd>${fmtDate(e.join_date)}</dd>
   <dt>Reports to</dt><dd>${e.manager_id ? html`<a href="/directory/${e.manager_id}">${e.mf} ${e.ml}</a>` : '—'}</dd>
   <dt>Reporting chain</dt><dd>${chain.length ? chain.map((m, i) => html`${i ? ' → ' : ''}<a href="/directory/${m.id}">${fullName(m)}</a>`) : '—'}</dd>
-  <dt>App role</dt><dd>${e.role === 'hr' ? 'HR' : e.role}</dd>${hr ? html`<dt>Last sign-in</dt><dd>${e.last_login_at ? e.last_login_at.slice(0, 16).replace('T', ' ') + ' UTC' : 'never'} ${config.mfaEnabled ? ` · MFA ${e.mfa_enabled ? 'on' : 'off'}` : ''}${e.locked_until && e.locked_until > new Date().toISOString() ? ' · LOCKED' : ''}</dd>` : ''}
+  <dt>App role</dt><dd>${e.role === 'hr' ? 'HR' : e.role}</dd>${hr ? html`<dt>Sign-in access</dt><dd>${e.pw_hash ? 'Given' : 'Not given'}</dd><dt>Last sign-in</dt><dd>${e.last_login_at ? e.last_login_at.slice(0, 16).replace('T', ' ') + ' UTC' : 'never'} ${config.mfaEnabled ? ` · MFA ${e.mfa_enabled ? 'on' : 'off'}` : ''}${e.locked_until && e.locked_until > new Date().toISOString() ? ' · LOCKED' : ''}</dd>` : ''}
   <dt>Top skills</dt><dd>${skills.length ? skills.map((s) => `${s.name} (${s.lv})`).join(', ') : '—'}</dd><dt>Trainings completed</dt><dd>${trainings}</dd></dl>
   ${reports.length ? html`<h3>Direct reports</h3><p>${reports.map((r) => html`<a class="chip" href="/directory/${r.id}">${fullName(r)}</a> `)}</p>` : ''}</div>
   ${p ? html`<div class="card"><h2>Personal details ${classBadge('Confidential')}</h2><dl class="kv"><dt>Phone</dt><dd>${p.phone || '—'}</dd><dt>Date of birth</dt><dd>${p.dob ? fmtDate(p.dob) : '—'}</dd><dt>Address</dt><dd>${p.address || '—'}</dd><dt>Emergency contact</dt><dd>${p.emergency || '—'}</dd></dl>${!self ? html`<p class="muted small">Your access to this record has been logged.</p>` : ''}</div>` : ''}
@@ -177,7 +180,7 @@ const hrOnly = (path: string, fn: (req: any, res: any, id: number, e: any) => vo
   directoryRouter.post(path, needPerm('employee.manage'), (req, res) => { const id = idParam(req); const e = get('SELECT * FROM employees WHERE id = ?', id); if (!e) return notFound(req, res); fn(req, res, id, e); });
 hrOnly('/directory/:id/reset-password', (req, res, id, e) => {
   const t = generateTempPassword(); tx(() => { setPassword(id, t, true); revokeSessions(id); });
-  audit(req, 'auth.password_reset_by_hr', 'employee', id);
+  audit(req, e.pw_hash ? 'auth.password_reset_by_hr' : 'auth.sign_in_granted', 'employee', id);
   res.send(render(req, 'Temporary password', html`<div class="card"><p>Temporary password for <b>${fullName(e)}</b> (shown once): <code>${t}</code></p><p class="muted small">They must change it at next sign-in. Share securely.</p><p><a class="btn" href="/directory/${id}">Back</a></p></div>`, { classification: 'Confidential' }));
 });
 hrOnly('/directory/:id/reset-mfa', (req, res, id) => {
