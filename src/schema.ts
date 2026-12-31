@@ -177,6 +177,12 @@ CREATE TABLE IF NOT EXISTS ops_exit_removal (id INTEGER PRIMARY KEY, client_id I
   removed_on TEXT NOT NULL, removed_by INTEGER REFERENCES employees(id));
 CREATE TABLE IF NOT EXISTS ops_weekly (client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, week TEXT NOT NULL, metric TEXT NOT NULL, value TEXT NOT NULL,
   updated_by INTEGER REFERENCES employees(id), updated_at TEXT, PRIMARY KEY (client_id, week, metric));
+-- the day the weekly meeting for a week was held (one per week, for all clients)
+CREATE TABLE IF NOT EXISTS ops_meeting (week TEXT PRIMARY KEY, meeting_date TEXT NOT NULL, updated_by INTEGER REFERENCES employees(id) ON DELETE SET NULL, updated_at TEXT);
+-- TEAM weekly meeting: one set of minutes per team per week, with its agenda lines and action items
+CREATE TABLE IF NOT EXISTS ops_minutes (id INTEGER PRIMARY KEY, week TEXT NOT NULL, team TEXT NOT NULL, meeting_date TEXT, start_time TEXT, chaired_by TEXT, recorded_by TEXT, present TEXT NOT NULL DEFAULT '[]', absent TEXT, other_matters TEXT, next_meeting TEXT,
+  updated_by INTEGER REFERENCES employees(id) ON DELETE SET NULL, updated_at TEXT, UNIQUE (week, team));
+CREATE TABLE IF NOT EXISTS ops_minute_items (id INTEGER PRIMARY KEY, minutes_id INTEGER NOT NULL REFERENCES ops_minutes(id) ON DELETE CASCADE, sort INTEGER NOT NULL DEFAULT 0, topic TEXT, discussion TEXT, action TEXT, owner TEXT, due TEXT, status TEXT NOT NULL DEFAULT 'open');
 CREATE TABLE IF NOT EXISTS ops_fixed (client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE, metric TEXT NOT NULL, value TEXT NOT NULL,
   updated_by INTEGER REFERENCES employees(id), updated_at TEXT, PRIMARY KEY (client_id, metric));
 CREATE TABLE IF NOT EXISTS ops_mfa_person (id INTEGER PRIMARY KEY, person TEXT UNIQUE NOT NULL, employee_id INTEGER REFERENCES employees(id) ON DELETE CASCADE, sort INTEGER NOT NULL DEFAULT 0);

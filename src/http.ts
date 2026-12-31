@@ -41,7 +41,8 @@ interface NavItem { href: string; label: string; perm?: string; group?: string; 
 const NAV: NavItem[] = [
   // Client operations (OPS) tab
   { href: '/ops', label: 'Overview', perm: 'ops.view', ops: true },
-  { href: '/ops/weekly', label: 'Weekly meeting', perm: 'ops.view', ops: true },
+  { href: '/ops/weekly', label: 'NEXT GEN - Weekly meeting', perm: 'ops.view', ops: true },
+  { href: '/ops/team-weekly', label: 'TEAM - Weekly meeting', perm: 'ops.view', ops: true },
   { href: '/ops/clients', label: 'Client master', perm: 'ops.view', ops: true },
   { href: '/ops/onboarding', label: 'Client onboarding', perm: 'ops.view', ops: true },
   { href: '/clients', label: 'Clients & staffing', perm: 'clients.view', ops: true },

@@ -23,6 +23,7 @@ import { trainingBulkRouter } from './routes/trainingbulk.ts';
 import { orgVersionsRouter } from './routes/orgversions.ts';
 import { skillsRouter } from './routes/skills.ts';
 import { ismsRouter } from './routes/isms.ts';
+import { teamMeetingRouter } from './routes/teammeeting.ts';
 import { opsRouter } from './routes/ops.ts';
 import { opsClientsRouter } from './routes/opsclients.ts';
 import { opsChecklistRouter } from './routes/opschecklists.ts';
@@ -72,6 +73,7 @@ export function buildApp() {
   app.use(skillsRouter);
   app.use(opsClientsRouter);
   app.use(opsChecklistRouter);
+  app.use(teamMeetingRouter);
   app.use(opsRouter);
   app.use(ismsRouter);
   app.use(ismsOpsRouter);

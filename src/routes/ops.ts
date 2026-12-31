@@ -25,7 +25,28 @@ const csrf = (req: Request) => req.sess!.csrf;
 const hasAccess = (v: string) => v === 'Y' || /^level/i.test(v);
 /** A stored value stays selectable even when it is not in the standard list. */
 const choice = (name: string, label: string, list: string[], value: string) => select(name, label, opts(value && !list.includes(value) ? [...list, value] : list), value, { blank: '—' });
-const monday = (d: unknown) => { const s = typeof d === 'string' && isDate(d) ? d : today(); return addDays(s, -((dow(s) + 6) % 7)); };
+export const monday = (d: unknown) => { const s = typeof d === 'string' && isDate(d) ? d : today(); return addDays(s, -((dow(s) + 6) % 7)); };
+
+/* From 2027 a week is called "Week N" of its year, numbered the ISO 8601 way: week 1 is the one holding the first Thursday,
+   so Week 1 of 2027 starts on Monday 4 January. Earlier weeks are shown by their dates. */
+const weekNumber = (mon: string) => { const thu = addDays(mon, 3), year = Number(thu.slice(0, 4)); return { year, no: Math.floor((Date.parse(thu) - Date.parse(`${year}-01-01`)) / 604800000) + 1 }; };
+const weekSpan = (mon: string) => { // "04–10 Jan 2027", or with both months (and years) where they differ
+  const end = addDays(mon, 6), a = fmtDate(mon), b = fmtDate(end);
+  return mon.slice(0, 7) === end.slice(0, 7) ? `${a.slice(0, 2)}–${b}` : `${mon.slice(0, 4) === end.slice(0, 4) ? a.slice(0, 6) : a} – ${b}`;
+};
+export const weekTitle = (mon: string) => { const w = weekNumber(mon); return w.year >= 2027 ? `Week ${w.no} · ${weekSpan(mon)}` : `week of ${fmtDate(mon)}`; };
+/** Weeks offered in the picker: from the first week with an entry (or eight weeks back) to the end of this year, and at least all of 2027. */
+export function weekPicker(selected: string) {
+  const now = monday(undefined), first = get<{ w: string | null }>("SELECT MIN(week) w FROM ops_weekly WHERE value != ''")?.w;
+  const floor = addDays(now, -104 * 7), early = [addDays(now, -56), first && first > floor ? first : now].sort()[0];
+  const lastYear = Math.max(2027, weekNumber(now).year);
+  const weeks = new Set([selected]);
+  for (let w = early; weekNumber(w).year <= lastYear; w = addDays(w, 7)) weeks.add(w);
+  const all_ = [...weeks].sort(), years = [...new Set(all_.map((w) => weekNumber(w).year))];
+  return html`<label class="f"><span>Week</span><select name="week">${years.map((y) => html`<optgroup label="${y}">${all_.filter((w) => weekNumber(w).year === y).map((w) =>
+    html`<option value="${w}" ${w === selected ? raw('selected') : ''}>${y >= 2027 ? `Week ${weekNumber(w).no} · ` : ''}${weekSpan(w)}</option>`)}</optgroup>`)}</select></label>`;
+}
+const meetingDateOf = (week: string) => get<{ meeting_date: string }>('SELECT meeting_date FROM ops_meeting WHERE week = ?', week)?.meeting_date ?? '';
 
 /* ---------- overview ---------- */
 opsRouter.get('/ops', view, (req, res) => {
@@ -45,7 +66,7 @@ opsRouter.get('/ops', view, (req, res) => {
   const filled = get<{ n: number }>("SELECT COUNT(DISTINCT client_id) n FROM ops_weekly WHERE week = ? AND value != ''", week)!.n;
   const tile = (href: string, value: unknown, label: string, kind = '') => html`<a class="tile ${kind}" href="${href}"><span class="tv">${value}</span><span class="tl">${label}</span></a>`;
   res.send(render(req, 'Client operations', html`
-  <div class="tiles">${tile('/ops/clients', live.length, 'Active clients')}${tile('/ops/weekly', `${filled} / ${live.length}`, `Weekly updates, week of ${fmtDate(week)}`, filled < live.length ? 'warn' : 'ok')}
+  <div class="tiles">${tile('/ops/clients', live.length, 'Active clients')}${tile('/ops/weekly', `${filled} / ${live.length}`, `Weekly updates, ${weekTitle(week)}`, filled < live.length ? 'warn' : 'ok')}
   ${tile('/ops/access', byItem.size, 'Access to remove', byItem.size ? 'bad' : 'ok')}
   ${tile('/ops/mfa', mfa.length, 'People without MFA everywhere', mfa.length ? 'warn' : 'ok')}${tile('/ops/clients#msme', certs.length, 'MSME certificates missing', certs.length ? 'warn' : 'ok')}</div>
   <div class="card"><h2>Access to remove <small class="muted">exited clients and leavers</small></h2>
@@ -110,6 +131,7 @@ function weeklyPage(req: Request, c: any) {
   const prev = new Map<string, string>(); // latest earlier entry for each row
   for (const x of all("SELECT metric, value FROM ops_weekly WHERE client_id = ? AND week < ? AND value != '' ORDER BY week", c.id, week)) prev.set(x.metric, x.value);
   const link = (id: number, w: string) => `/ops/weekly/${id}?week=${w}&tab=${tab}`;
+  const held = meetingDateOf(week);
   const field = (m: Metric) => {
     const e = entryOf(m), v = now.get(m.key) ?? '', last = prev.get(m.key);
     // something typed before these became date or number boxes stays visible as text, so saving does not wipe it
@@ -125,19 +147,20 @@ function weeklyPage(req: Request, c: any) {
     const boxes = BOX_ORDER.filter((b) => mine.some((m) => placeOf(m)[1] === b));
     return html`<section class="boxes ${boxes.length === 1 ? 'one' : ''}" data-panel="${key}">${boxes.map((b) => html`<div class="card">${b === TABS.find(([k]) => k === key)![1] ? '' : html`<h2>${b}</h2>`}<div class="fieldgrid">${mine.filter((m) => placeOf(m)[1] === b).map(field)}</div></div>`)}</section>`;
   };
-  return render(req, 'Weekly meeting', html`
+  return render(req, 'NEXT GEN - Weekly meeting', html`
   <div class="wk"><aside class="card clientlist" aria-label="Clients">
   <input type="search" placeholder="Search client" aria-label="Search client" data-filter-list autocomplete="off">
   <div class="clientscroll">${teamNames.map((t) => html`<div class="clientgroup"><div class="teamname">${t}</div>${clients.filter((x) => (x.team || 'Unassigned') === t).map((x) =>
     html`<a class="${x.id === c.id ? 'active' : ''}" ${x.id === c.id ? raw('aria-current="true"') : ''} data-keep-tab href="${link(x.id, week)}"><span>${x.name}</span>${done.has(x.id) ? html`<span title="Entered for this week">✓</span>` : ''}</a>`)}</div>`)}</div>
   <p class="muted small">${done.size} of ${clients.length} have entries for this week.</p></aside>
   <div class="wkmain">
-  <form method="get" action="/ops/weekly/${c.id}" class="filters">${input('week', 'Week (any day in it)', week, { type: 'date' })}<input type="hidden" name="tab" value="${tab}"><button class="btn" type="submit">Show</button>
+  <form method="get" action="/ops/weekly/${c.id}" class="filters">${weekPicker(week)}<input type="hidden" name="tab" value="${tab}"><button class="btn" type="submit">Show</button>
   <a class="btn" data-keep-tab href="${link(c.id, addDays(week, -7))}">← Previous week</a><a class="btn" data-keep-tab href="${link(c.id, addDays(week, 7))}">Next week →</a>
   <a class="btn" href="/ops/weekly/${c.id}/print?week=${week}" title="Print or download this client's notes">${PRINTER} This client</a>
   <a class="btn" href="/ops/weekly/print?week=${week}" title="Print or download the whole meeting">${PRINTER} All clients</a></form>
   ${form(csrf(req), `/ops/weekly/${c.id}`, html`<input type="hidden" name="week" value="${week}"><input type="hidden" name="tab" value="${tab}">
-  <div class="card clienthead"><div><h2>${c.name}</h2><span class="muted">week of ${fmtDate(week)}</span></div>
+  <div class="card clienthead"><div><h2>${c.name}</h2><span class="muted">${weekTitle(week)}</span></div>
+    <label class="f"><span>Date of the meeting</span><input type="date" name="meeting_date" value="${held}"><input type="hidden" name="meeting_date_was" value="${held}"><small class="muted">One date for the week, all clients</small></label>
     <a class="small" href="/ops/clients/${c.id}">Change in client master</a>
     <dl class="roles">${clientRoles(c.id).map(([label, value]) => html`<div><dt>${label}</dt><dd>${value ?? '—'}</dd></div>`)}</dl></div>
   ${html`
@@ -162,12 +185,13 @@ function printNotes(week: string, clients: any[], missing: string[], backTo: str
     ${tabs.length ? '' : html`<p>Nothing was entered for this week.</p>`}</article>`;
   };
   return '<!DOCTYPE html>' + html`<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Weekly meeting ${week}${clients.length === 1 ? ` - ${clients[0].name}` : ''}</title><link rel="stylesheet" href="/static/report.css"><script src="/static/app.js" defer></script></head><body>
+<title>NEXT GEN - Weekly meeting ${week}${clients.length === 1 ? ` - ${clients[0].name}` : ''}</title><link rel="stylesheet" href="/static/report.css"><script src="/static/app.js" defer></script></head><body>
 <div class="toolbar"><a href="${backTo}">← Back to the weekly meeting</a><button type="button" data-print>Print / Save as PDF</button></div>
 <table class="page"><thead><tr><td><img class="logo" src="/static/unmaze-logo.png" alt="Un-maze"></td></tr></thead>
 <tfoot><tr><td><div class="foot"><span>Confidential | For Internal Use Only</span><span>${config.company}</span></div></td></tr></tfoot>
 <tbody><tr><td>
-<h1>Weekly meeting: week of ${fmtDate(week)}</h1>
+<h1>NEXT GEN - Weekly meeting: ${weekTitle(week)}</h1>
+<p><b>Date of the meeting:</b> ${meetingDateOf(week) ? fmtDate(meetingDateOf(week)) : '—'}</p>
 ${clients.length ? clients.map(notes) : html`<p>Nothing was entered for any client this week.</p>`}
 ${missing.length ? html`<h2>No entry for this week (${missing.length})</h2><p>${missing.join(', ')}</p>` : ''}
 </td></tr></tbody></table></body></html>`.s;
@@ -190,7 +214,7 @@ opsRouter.get('/ops/weekly/:id/print', view, (req, res) => {
 opsRouter.get('/ops/weekly', view, (req, res) => {
   const clients = activeClients(), team = S(req.query.team, 60);
   const c = clients.find((x) => x.id === I(req.query.client)) ?? clients.find((x) => x.team === team) ?? clients[0];
-  if (!c) return res.send(render(req, 'Weekly meeting', html`<div class="card"><p class="muted">No active clients yet.</p></div>`, C));
+  if (!c) return res.send(render(req, 'NEXT GEN - Weekly meeting', html`<div class="card"><p class="muted">No active clients yet.</p></div>`, C));
   res.send(weeklyPage(req, c));
 });
 opsRouter.get('/ops/weekly/:id', view, (req, res) => {
@@ -209,8 +233,16 @@ opsRouter.post('/ops/weekly/:id', manage, (req, res) => {
     const problem = e.type === 'date' && !isDate(v) ? 'choose a date' : e.type === 'months' && !isMonths(v) ? 'enter the number of months' : null;
     if (problem) return back(req, res, `/ops/weekly/${c.id}?week=${week}&tab=${tab}`, `${e.label ?? m.label}: ${problem}. Nothing was saved.`, 'err');
   }
+  // saved only when it was changed on this page, so an older open page cannot wipe a date entered since
+  const held = S(b.meeting_date, 10), dateChanged = 'meeting_date' in b && held !== S(b.meeting_date_was, 10) && held !== meetingDateOf(week);
+  if (dateChanged && held && !isDate(held)) return back(req, res, `/ops/weekly/${c.id}?week=${week}&tab=${tab}`, 'Date of the meeting: choose a date. Nothing was saved.', 'err');
   let changed = 0;
   tx(() => {
+    if (dateChanged) {
+      if (held) run('INSERT INTO ops_meeting (week, meeting_date, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(week) DO UPDATE SET meeting_date = excluded.meeting_date, updated_by = excluded.updated_by, updated_at = excluded.updated_at', week, held, req.user!.id, iso());
+      else run('DELETE FROM ops_meeting WHERE week = ?', week);
+      changed++;
+    }
     for (const m of weeklyFields()) {
       if (!(`m_${m.key}` in b)) continue; // a field that was not sent is left as it is
       const v = S(b[`m_${m.key}`], 500);

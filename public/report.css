@@ -23,6 +23,9 @@ table.three th:nth-child(1) { width: 30%; } table.three th:nth-child(2) { width:
 table.checklist th:nth-child(1) { width: 11%; } table.checklist th:nth-child(2) { width: 43%; } table.checklist th:nth-child(3) { width: 18%; }
 table.roles th { width: 20%; background: #dbe5f1; } table.roles td { width: 30%; }
 table.notes td:first-child { width: 42%; } table.notes td:last-child { white-space: pre-wrap; }
+table.minutes th:nth-child(1) { width: 7%; } table.minutes th:nth-child(2) { width: 34%; } table.minutes th:nth-child(3) { width: 25%; } table.minutes th:nth-child(5) { width: 12%; } table.minutes th:nth-child(6) { width: 9%; }
+table.minutes { font-size: 9.5pt; } tr { break-inside: avoid; } tr.write td { height: 13mm; } .pre { white-space: pre-wrap; }
+.signs { display: flex; gap: 30mm; margin-top: 16mm; } .signs p { flex: 1; border-top: 1px solid #555; padding-top: 1.5mm; }
 @media print {
   body { background: #fff; } .toolbar { display: none; }
   table.page { max-width: none; margin: 0; box-shadow: none; }

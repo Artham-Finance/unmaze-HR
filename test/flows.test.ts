@@ -1392,7 +1392,7 @@ describe('Client operations (OPS) tab', () => {
     const screen = (await hr.get(`/ops/weekly/${acme}?week=2031-06-02`)).text;
     assert.ok(screen.includes(`href="/ops/weekly/${acme}/print?week=2031-06-02"`) && screen.includes('href="/ops/weekly/print?week=2031-06-02"'), 'both print buttons');
     const one = (await hr.get(`/ops/weekly/${acme}/print?week=2031-06-04`)).text;
-    for (const t of [/week of 02 Jun 2031/, /Acme Test/, /Partner in charge/, /Project support 2/, /Filed &lt;early&gt;/, /03 Jun 2031/, /Print \/ Save as PDF/]) assert.match(one, t);
+    for (const t of [/Week 23 · 02–08 Jun 2031/, /Date of the meeting/, /Acme Test/, /Partner in charge/, /Project support 2/, /Filed &lt;early&gt;/, /03 Jun 2031/, /Print \/ Save as PDF/]) assert.match(one, t);
     assert.doesNotMatch(one, /Audit Status|GSTR|Client feedback/, 'rows with nothing entered are left out');
     const whole = (await hr.get('/ops/weekly/print?week=2031-06-02')).text;
     assert.match(whole, /Filed &lt;early&gt;/); assert.match(whole, /No entry for this week|<article>/);
@@ -1400,6 +1400,48 @@ describe('Client operations (OPS) tab', () => {
     const lv = await login('lakshmi.venkat'); assert.equal((await lv.get('/ops/weekly/print?week=2031-06-02')).status, 403); assert.equal((await lv.get(`/ops/weekly/${acme}/print`)).status, 403);
     assert.ok(get("SELECT 1 FROM audit_log WHERE action = 'ops.weekly_printed'"));
     run("DELETE FROM ops_weekly WHERE week = '2031-06-02'");
+  });
+
+  it('numbers the weeks from 2027 and records one meeting date per week', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test'), other = clientId('Gone Test');
+    const first = (await hr.get(`/ops/weekly/${acme}?week=2027-01-06`)).text;
+    assert.match(first, /<option value="2027-01-04" selected>Week 1 · 04–10 Jan 2027<\/option>/);
+    assert.match(first, /<option value="2027-01-11" >Week 2 · /); assert.match(first, /<option value="2027-12-27" >Week 52 · /);
+    assert.match((await hr.get(`/ops/weekly/${acme}?week=2026-12-29`)).text, /<option value="2026-12-28" selected>28 Dec 2026 – 03 Jan 2027<\/option>/, 'weeks before 2027 keep their dates');
+    await hr.post(`/ops/weekly/${acme}`, { week: '2027-01-04', meeting_date: '2027-01-08', meeting_date_was: '' });
+    assert.match((await hr.get(`/ops/weekly/${other}?week=2027-01-04`)).text, /name="meeting_date" value="2027-01-08"/, 'the same date on every client that week');
+    await hr.post(`/ops/weekly/${other}`, { week: '2027-01-04', meeting_date: '', meeting_date_was: '' });
+    assert.equal(get<any>("SELECT meeting_date FROM ops_meeting WHERE week = '2027-01-04'")!.meeting_date, '2027-01-08', 'a page opened before the date was entered does not wipe it');
+    assert.match((await hr.get('/ops/weekly/print?week=2027-01-04')).text, /Week 1 · 04–10 Jan 2027[\s\S]*Date of the meeting:<\/b> 08 Jan 2027/);
+    const bad = await hr.follow(await hr.post(`/ops/weekly/${acme}`, { week: '2027-01-04', meeting_date: 'soon', meeting_date_was: '2027-01-08' })); assert.match(bad.text, /choose a date/);
+    await hr.post(`/ops/weekly/${acme}`, { week: '2027-01-04', meeting_date: '', meeting_date_was: '2027-01-08' });
+    assert.equal(get("SELECT 1 FROM ops_meeting WHERE week = '2027-01-04'"), undefined, 'clearing it on purpose removes it');
+  });
+
+  it('keeps TEAM meeting minutes, carries open actions forward and prints the format', async () => {
+    const hr = await login('priya.raman');
+    const nav = (await hr.get('/ops/team-weekly?week=2027-01-04')).text;
+    assert.match(nav, />NEXT GEN - Weekly meeting</); assert.match(nav, />TEAM - Weekly meeting</);
+    const team = /<select name="team"[\s\S]*?<option value="([^"]+)" selected/.exec(nav)![1];
+    for (const t of [/Minutes of the meeting/, /Date of the meeting/, /Chaired by/, /Minutes recorded by/, /<h3>Present<\/h3>/, /value="Review of earlier action items"/, /Week 1 · 04–10 Jan 2027/]) assert.match(nav, t);
+    const blank = (await hr.get(`/ops/team-weekly/print?team=${team}&week=2027-01-04`)).text;
+    assert.match(blank, /Minutes of the meeting/); assert.match(blank, /class="write"/); assert.match(blank, /Any other business/);
+    const first = { team, week: '2027-01-04', stamp: '', rows: '2', meeting_date: '2027-01-08', start_time: '10:30', present_0: '1', id_0: '', topic_0: 'Compliance', discussion_0: 'GST is due <soon>', action_0: 'File GSTR 3B', owner_0: '', due_0: '2027-01-20', status_0: 'open', id_1: '', topic_1: '', discussion_1: '', action_1: '', owner_1: '', due_1: '', status_1: 'open' };
+    assert.match((await hr.follow(await hr.post('/ops/team-weekly', first))).text, /Minutes saved/);
+    assert.equal(get<any>('SELECT COUNT(*) n FROM ops_minute_items')!.n, 1, 'an empty line is not kept');
+    assert.match((await hr.follow(await hr.post('/ops/team-weekly', first))).text, /saved by someone else/, 'an old page cannot overwrite');
+    const next = (await hr.get(`/ops/team-weekly?team=${team}&week=2027-01-11`)).text;
+    assert.match(next, /Open actions from earlier meetings/); assert.match(next, /File GSTR 3B/);
+    const item = get<any>('SELECT id FROM ops_minute_items')!.id;
+    await hr.post('/ops/team-weekly', { team, week: '2027-01-11', stamp: '', rows: '0', [`carry_${item}`]: 'done' });
+    assert.equal(get<any>('SELECT status FROM ops_minute_items WHERE id = ?', item)!.status, 'done');
+    assert.doesNotMatch((await hr.get(`/ops/team-weekly?team=${team}&week=2027-01-18`)).text, /Open actions from earlier meetings/);
+    const printed = (await hr.get(`/ops/team-weekly/print?team=${team}&week=2027-01-04`)).text;
+    assert.match(printed, /GST is due &lt;soon&gt;/); assert.match(printed, /08 Jan 2027/); assert.match(printed, /10:30/); assert.doesNotMatch(printed, /class="write"/);
+    const secret = await hr.follow(await hr.post('/ops/team-weekly', { team, week: '2027-02-01', stamp: '', rows: '1', topic_0: 'Login', discussion_0: 'password is abc123', status_0: 'open' }));
+    assert.match(secret.text, /Never record those/);
+    const log = all<any>("SELECT detail FROM audit_log WHERE action = 'ops.minutes_saved'"); assert.ok(log.length >= 2); assert.doesNotMatch(JSON.stringify(log), /GSTR|GST is due/);
+    const lv = await login('lakshmi.venkat'); assert.equal((await lv.get('/ops/team-weekly')).status, 403); assert.equal((await lv.get('/ops/team-weekly/print')).status, 403);
   });
 
   it('saves edits, keeps the staffing level in step and audits without free text', async () => {

@@ -143,6 +143,13 @@ are listed on the page to be matched. The drop-down choices are edited on that p
 totals; **Bulk upload from Excel** matches clients by name, previews every change, keeps saved values where a cell is blank, and takes a
 database backup before saving.
 
+The week is chosen from a list; from 2027 weeks are numbered (ISO: Week 1 of 2027 starts 4 January). The **date of the meeting** is entered
+on that page, one date per week for all clients.
+
+**TEAM - Weekly meeting** (the client-wise tracker is now called **NEXT GEN - Weekly meeting**): minutes per team per week, with date, time,
+chair, recorder, attendance, agenda, discussion, action items with owner and due date, other matters and the next date. Open actions carry forward
+to later weeks until marked done or dropped. Printing a week with nothing saved gives the empty format to write on.
+
 **Weekly meeting printouts:** the printer buttons on the weekly meeting page give the saved entries for the chosen week, for one client or for all
 clients (with a list of those with no entry), to print or save as PDF.
 
