@@ -4,7 +4,8 @@
    When the person has an onboarding checklist, the matching task is linked to the same sheet: a task action updates the sheet automatically, and a sheet
    change is offered to HR as "make the task match" (never applied silently), so there is one set of facts, not two.
    Which clients a person can reach in the Unmaze app, Basecamp and Dropbox is NOT typed here: Client Operations records it
-   (access matrix) and the three sheets show all of it, per person. Details typed on these sheets before that are kept, not shown.
+   (access matrix) and the three sheets show all of it, per person. Until another date is entered, access is taken as given on the joining
+   date, and an untouched sheet of these three reads as done on that date. Details typed on these sheets before that are kept, not shown.
    The sheets hold work-account details only: NEVER passwords or one-time codes. Visible to HR, the employee, their manager and the task assignee;
    edited by HR only. The audit log records which fields changed (not their values) and the old and new status and date. */
 import { Router } from 'express';
@@ -13,7 +14,7 @@ import { audit } from '../audit.ts';
 import { isHR, can } from '../rbac.ts';
 import { needPerm, render, back, notFound, forbidden, S, oneOf, body, idParam } from '../http.ts';
 import { html, raw, form, table, button, badge, statusBadge, fmtDate, fmtTs } from '../views.ts';
-import { fullName, doneDateLabel, checklistStart, doneDateError, maybeCompleteCase } from '../lib.ts';
+import { fullName, doneDateLabel, checklistStart, doneDateError, maybeCompleteCase, defaultAccessDate } from '../lib.ts';
 import { today, iso, isDate } from '../clock.ts';
 import { bgvStatusOf, bgvRef } from './bgv.ts';
 import type { Raw } from '../views.ts';
@@ -45,10 +46,13 @@ export const directoryEmails = (): string[] => all<any>("SELECT email FROM emplo
 export const fromOps = (key: string): boolean => key === 'unmaze' || key === 'basecamp' || key === 'dropbox';
 export interface ClientAccess { name: string; value: string; given: string | null; exited: boolean; open: boolean }
 /** Every client and project the person has access to in one system, as Client Operations holds it. */
-export const opsAccess = (empId: number, key: string): ClientAccess[] => all<any>(`SELECT COALESCE(c.name, r.item) AS name, v.value, v.given, c.status FROM ops_access_cell v
+export const opsAccess = (empId: number, key: string): ClientAccess[] => {
+  const joined = defaultAccessDate(get<any>('SELECT join_date FROM employees WHERE id = ?', empId)?.join_date);
+  return all<any>(`SELECT COALESCE(c.name, r.item) AS name, v.value, v.given, c.status FROM ops_access_cell v
   JOIN ops_access_row r ON r.id = v.row_id JOIN ops_access_col k ON k.id = v.col_id LEFT JOIN clients c ON c.id = r.client_id
   WHERE r.system = ? AND k.employee_id = ? AND (v.value = 'Y' OR v.value LIKE 'Level%') ORDER BY name COLLATE NOCASE`, key, empId)
-  .map((x) => ({ name: x.name, value: x.value, given: x.given, exited: x.status === 'Exit', open: !x.status || x.status === 'Existing' || x.status === 'New' }));
+  .map((x) => ({ name: x.name, value: x.value, given: x.given ?? joined, exited: x.status === 'Exit', open: !x.status || x.status === 'Existing' || x.status === 'New' }));
+};
 /** "Client (Level 5, 04 Jan 2027)", the level for the Unmaze app only. */
 export const accessText = (x: ClientAccess): string => { const extra = [x.value === 'Y' ? '' : x.value, x.given ? fmtDate(x.given) : ''].filter(Boolean); return extra.length ? `${x.name} (${extra.join(', ')})` : x.name; };
 export const setupDef = (title: string): Def | undefined => SETUP.find((d) => d.match.test(String(title).trim()));
@@ -66,9 +70,9 @@ export const SHEET_TO_TASK: Record<string, string> = { done: 'done', pending: 'p
 /** The person's current onboarding checklist (the latest one that is not cancelled), if any. */
 export const linkedCase = (empId: number) => get<any>("SELECT * FROM checklist_cases WHERE employee_id = ? AND kind = 'onboarding' AND status != 'cancelled' ORDER BY id DESC LIMIT 1", empId);
 export const itemTask = (caseId: number, key: string) => all<any>('SELECT * FROM checklist_tasks WHERE case_id = ? ORDER BY sort, id', caseId).find((t) => setupDef(t.title)?.key === key);
-export interface Eff { empId: number; status: SheetStatus; done_on: string | null; data: Record<string, string>; row: any | null; case: any | null; task: any | null }
-/** Status, date and details of one person's sheet. With no saved sheet, the linked checklist task (if any) shows through until the sheet is first saved. */
-export function sheetState(empId: number, key: string): Eff {
+export interface Eff { byDefault?: boolean; empId: number; status: SheetStatus; done_on: string | null; data: Record<string, string>; row: any | null; case: any | null; task: any | null }
+/** What is actually recorded. With no saved sheet, the linked checklist task (if any) shows through until the sheet is first saved. */
+export function savedState(empId: number, key: string): Eff {
   const row = get<any>('SELECT * FROM employee_setup WHERE employee_id = ? AND item = ?', empId, key);
   const c = linkedCase(empId) ?? null; const task = c ? itemTask(c.id, key) ?? null : null;
   let data: Record<string, string> = {}; try { data = row ? JSON.parse(row.data) : {}; } catch { /* unreadable details are shown as empty */ }
@@ -76,8 +80,17 @@ export function sheetState(empId: number, key: string): Eff {
   if (task) return { empId, status: TASK_TO_SHEET[task.status] ?? 'pending', done_on: task.status === 'done' ? task.done_on ?? null : null, data, row: null, case: c, task };
   return { empId, status: 'not_recorded', done_on: null, data, row: null, case: c, task: null };
 }
+/** What the sheet shows: what is recorded, and for the Unmaze app, Basecamp and Dropbox sheets of current employees the joining-date default.
+    A pending or not-applicable sheet or task is left as it is. */
+export function sheetState(empId: number, key: string): Eff {
+  const s = savedState(empId, key); if (!fromOps(key)) return s;
+  const joined = defaultAccessDate(get<any>("SELECT join_date FROM employees WHERE id = ? AND status != 'left'", empId)?.join_date);
+  if (!joined) return s;
+  if (s.status === 'not_recorded') return { ...s, status: 'done', done_on: joined, byDefault: true };
+  return s.status === 'done' && !s.done_on ? { ...s, done_on: joined } : s;
+}
 /** True when a saved sheet and its linked task disagree on status or date. */
-export const mismatch = (s: Eff): boolean => !!(s.row && s.task && (s.task.status !== SHEET_TO_TASK[s.status] || (s.status === 'done' && !!s.done_on && s.task.done_on !== s.done_on)));
+export const mismatch = (s: Eff): boolean => !!(s.row && s.task && (s.task.status !== SHEET_TO_TASK[s.status] || (s.status === 'done' && !!s.row.done_on && s.task.done_on !== s.row.done_on)));
 export const summaryOf = (d: Def, s: Eff): string => {
   if (d.key === 'bgv') return '';
   const parts = d.summary.map((k) => s.data[k]).filter(Boolean);
@@ -147,7 +160,8 @@ setupRouter.get('/onboarding/tasks/:id/sheet', needPerm('tasks.own'), (req, res)
 setupRouter.get('/onboarding/sheets/:key/:eid', needPerm('tasks.own'), (req, res) => {
   const x = context(req, res); if (!x) return; const { d, emp, hr } = x; const s = sheetState(emp.id, d.key);
   const meta = s.row ? get<any>('SELECT e.first_name, e.last_name FROM employees e WHERE e.id = ?', s.row.updated_by) : null;
-  const statusOpts = [...(s.row || s.task ? [] : [['', '— not recorded —'] as [string, string]]), ...SAVED_STATUS.map((k) => [k, STATUS_LABEL[k]] as [string, string])];
+  const shown = !!(s.row || s.task || s.byDefault);
+  const statusOpts = [...(shown ? [] : [['', '— not recorded —'] as [string, string]]), ...SAVED_STATUS.map((k) => [k, STATUS_LABEL[k]] as [string, string])];
   const off = !hr; const t = s.task; const c = s.case;
   const taskLine = t ? html`<p>Onboarding checklist task <a href="/onboarding/cases/${c.id}"><b>${t.title}</b></a>: ${statusBadge(t.status)}${t.status === 'done' ? ` on ${t.done_on ? fmtDate(t.done_on) : 'a date not recorded'}` : ''}.</p>` : html`<p class="muted small">${fullName(emp)} has no onboarding checklist. The sheet works on its own; if a checklist is started later its task will show this sheet.</p>`;
   const offer = hr && t && mismatch(s) && c.status === 'open' ? html`<div class="card notice"><h2>The checklist task does not match this sheet</h2><p>The sheet says <b>${STATUS_LABEL[s.status]}</b>${s.status === 'done' && s.done_on ? ` on ${fmtDate(s.done_on)}` : ''}; the task is <b>${t.status}</b>${t.status === 'done' && t.done_on ? ` (${fmtDate(t.done_on)})` : ''}. Nothing changes until you confirm.</p>
@@ -159,16 +173,16 @@ setupRouter.get('/onboarding/sheets/:key/:eid', needPerm('tasks.own'), (req, res
   ${offer}
   ${fromOps(d.key) ? accessCard(x.u, emp, d) : ''}
   <div class="card"><h2>${d.label} details</h2>
-  ${form(req.sess!.csrf, `/onboarding/sheets/${d.key}/${emp.id}`, html`<div class="grid2"><label class="f"><span>Status</span><select name="status" ${off ? raw('disabled') : ''}>${statusOpts.map(([k, l]) => html`<option value="${k}" ${k === (s.row || s.task ? s.status : '') ? raw('selected') : ''}>${l}</option>`)}</select></label>
+  ${form(req.sess!.csrf, `/onboarding/sheets/${d.key}/${emp.id}`, html`<div class="grid2"><label class="f"><span>Status</span><select name="status" ${off ? raw('disabled') : ''}>${statusOpts.map(([k, l]) => html`<option value="${k}" ${k === (shown ? s.status : '') ? raw('selected') : ''}>${l}</option>`)}</select></label>
     ${d.fields.filter((f) => f.key === 'request_date').map((f) => fld(f, s.data[f.key] ?? '', off))}
     <label class="f"><span>${dateLabelOf(d)}</span><input type="date" name="done_on" value="${s.done_on ?? ''}" min="${emp.join_date}" max="${today()}" ${off ? raw('disabled') : ''}></label></div>
     <div class="grid2">${d.fields.filter((f) => f.key !== 'request_date').map((f) => fld(f, s.data[f.key] || defaultOf(f, emp), off))}</div>
     ${hr ? button('Save', 'primary') : ''}`)}
-  <p class="muted small">Record work-account details only. Never type a password or a one-time code here. The date cannot be in the future or before the joining date (${fmtDate(emp.join_date)}); HR can back-date and change it later, and every change is logged. ${s.row ? html`Last saved ${fmtTs(s.row.updated_at)}${meta ? ` by ${meta.first_name} ${meta.last_name}` : ''}.` : 'Nothing saved yet.'}${hr ? '' : ' You can view this sheet; Only HR fills it in.'}</p></div>`));
+  <p class="muted small">Record work-account details only. Never type a password or a one-time code here. The date cannot be in the future or before the joining date (${fmtDate(emp.join_date)}); HR can back-date and change it later, and every change is logged. ${fromOps(d.key) ? 'Until another date is entered, access is taken as given on the joining date. ' : ''}${s.row ? html`Last saved ${fmtTs(s.row.updated_at)}${meta ? ` by ${meta.first_name} ${meta.last_name}` : ''}.` : 'Nothing saved yet.'}${hr ? '' : ' You can view this sheet; Only HR fills it in.'}</p></div>`));
 });
 
 setupRouter.post('/onboarding/sheets/:key/:eid', needPerm('onboarding.manage'), (req, res) => {
-  const x = context(req, res); if (!x) return; const { d, emp, u } = x; const page = `/onboarding/sheets/${d.key}/${emp.id}`; const b = body(req); const cur = sheetState(emp.id, d.key);
+  const x = context(req, res); if (!x) return; const { d, emp, u } = x; const page = `/onboarding/sheets/${d.key}/${emp.id}`; const b = body(req); const cur = savedState(emp.id, d.key);
   const nu: Record<string, string> = {};
   for (const f of d.fields) {
     const v = b[`f_${f.key}`];

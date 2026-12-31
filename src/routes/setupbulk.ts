@@ -12,12 +12,12 @@ import { config } from '../config.ts';
 import { audit } from '../audit.ts';
 import { needPerm, render, back, S, body } from '../http.ts';
 import { html, form, table, button, fmtDate } from '../views.ts';
-import { fullName } from '../lib.ts';
+import { fullName, defaultAccessDate } from '../lib.ts';
 import { today, iso } from '../clock.ts';
 import { safeCell, asDate, rawOf, textOf, parseDate, type Cellv } from '../xlsxutil.ts';
 import { validateUpload } from '../uploads.ts';
 import { bgvRef } from './bgv.ts';
-import { SETUP, STATUS_LABEL, SHEET_TO_TASK, sheetState, linkedCase, itemTask, matchTask, looksSecret, dateLabelOf, defaultOf, directoryEmails, fromOps, opsAccess, accessText, type SheetStatus } from './setupsheets.ts';
+import { SETUP, STATUS_LABEL, SHEET_TO_TASK, sheetState, savedState, linkedCase, itemTask, matchTask, looksSecret, dateLabelOf, defaultOf, directoryEmails, fromOps, opsAccess, accessText, type SheetStatus } from './setupsheets.ts';
 
 export const setupBulkRouter = Router();
 const MAX_ROWS = 1000, MAX_FILE = 5 * 1024 * 1024, TTL_MS = 30 * 60 * 1000;
@@ -83,7 +83,7 @@ async function workbookFor(req: any, only?: string): Promise<Buffer> {
     ['What this is', `One row per current employee. For each item (${items.map((d) => d.label).join(', ')}) there is a Status, the Date access given, and the details the sheet records. The file is pre-filled with what is saved now.`],
     ['Reference columns', 'Employee code, Name, Joining date and BGV status are for reference. The code is how a row is matched; the others are ignored on upload. BGV is never changed by an upload and no BGV content is in this file.'],
     ['Status values', 'Not recorded, Pending, Done, Not applicable. A saved sheet cannot be set back to Not recorded (choose Pending or Not applicable).'],
-    ['Date access given / Configuration date', 'A real Excel date or text such as 05-Jan-2026 (also 2026-01-05). Only with status Done. It cannot be in the future or before the joining date. Done needs a date, unless you tick the option on the upload page to record it as "not recorded".'], ['Email request date', 'A real date, not in the future.'],
+    ['Date access given / Configuration date', 'A real Excel date or text such as 05-Jan-2026 (also 2026-01-05). Only with status Done. It cannot be in the future or before the joining date. For the Unmaze app, Basecamp and Dropbox it is the joining date until another is entered. Done needs a date, unless you tick the option on the upload page to record it as "not recorded".'], ['Email request date', 'A real date, not in the future.'],
     ['Client access', 'Which clients a person can reach in the Unmaze app, Basecamp and Dropbox is recorded under Client Operations, Access matrix. The last columns show it for reference; changes there are ignored on upload.'], ['Email and account columns', "Start as the person's work email from the employee directory. Unchanged, they do not create a sheet by themselves."], ['Blank cells', "A blank cell leaves the saved value as it is. To clear a detail, edit it on the person's sheet page."],
     ['Never put here', 'Passwords, one-time codes or PINs. Cells that look like one are refused and named in the preview.'],
     ['Text cells', 'Text is limited to the length allowed on each sheet page. Cells with formulas are refused: type the value instead. Do not rename the header row or move column A.'],
@@ -159,7 +159,8 @@ function check(rows: Row[], blankDateOk: boolean): Checked {
       let status: SheetStatus = parsed && parsed !== 'not_recorded' ? parsed : cur.status;
       const anyInput = (parsed && parsed !== 'not_recorded') || dateIso || cols.some((c) => c.kind === 'field' && given.includes(c) && !untouched.has(c));
       if (!anyInput && !probs.length) continue; if (status === 'not_recorded') status = 'pending';
-      if (dateIso && status !== 'done') probs.push(`${dc!.header}: a date goes with status Done`);
+      // the joining date pre-filled by default may stay in the cell when the status is changed away from Done
+      if (dateIso && status !== 'done' && !(fromOps(d.key) && dateIso === defaultAccessDate(e.join_date))) probs.push(`${dc!.header}: a date goes with status Done`);
       let done_on: string | null = null;
       if (status === 'done') { done_on = dateIso ?? (cur.status === 'done' ? cur.done_on : null);
         if (!done_on && cur.status !== 'done' && !blankDateOk && !probs.length) probs.push(`${sc ? sc.header : `${d.label} – Status`}: Done needs a date (or tick the option to record it as "not recorded")`); }
@@ -226,7 +227,7 @@ setupBulkRouter.post('/onboarding/setup/import/apply', needPerm('onboarding.mana
       for (const ch of p.changes) { // everything is checked again: things may have changed since the preview
         const e = get<any>("SELECT * FROM employees WHERE id = ? AND status != 'left' AND is_active = 1", ch.eid);
         if (!e || (ch.done_on.new && (ch.done_on.new > today() || (e.join_date && ch.done_on.new < e.join_date)))) { stat.skipped++; continue; }
-        const cur = sheetState(ch.eid, ch.key); const data = { ...cur.data, ...ch.set };
+        const cur = savedState(ch.eid, ch.key); const data = { ...cur.data, ...ch.set };
         run('INSERT INTO employee_setup (employee_id, item, status, done_on, data, updated_by, updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(employee_id, item) DO UPDATE SET status = excluded.status, done_on = excluded.done_on, data = excluded.data, updated_by = excluded.updated_by, updated_at = excluded.updated_at',
           ch.eid, ch.key, ch.status.new, ch.done_on.new, JSON.stringify(data), u.id, iso());
         const chg: Record<string, unknown> = {}; if (cur.status !== ch.status.new) chg.status = { old: cur.status, new: ch.status.new }; if (cur.done_on !== ch.done_on.new) chg.done_on = { old: cur.done_on, new: ch.done_on.new };

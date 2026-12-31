@@ -8,11 +8,15 @@ import { seedIfEmpty } from './seed.ts';
 import { processLeavers } from './lib.ts';
 import { cleanupSessions, ensureRetentionRules } from './retention.ts';
 import { migrateSetupSheets } from './setupmigrate.ts';
+import { fillFromClientMasterOnce } from './routes/ops.ts';
 
 openDb();
 seedIfEmpty();
 ensureRetentionRules();
 { const m = migrateSetupSheets(); if (m.moved) console.log(`Set-up sheets moved to the per-employee structure: ${m.moved} (backup: ${m.backup})`); }
+// one time: access for the people the client master names (see routes/ops.ts); a failure here must not stop the app
+try { const f = fillFromClientMasterOnce(); if (f) console.log(`Client access filled from the client master: ${f.changes} entries for ${f.people} people at ${f.clients} clients, ${f.unmatched} name(s) not matched (backup: ${f.backup})`); }
+catch (e) { console.error('filling client access from the client master failed; nothing was changed', e); }
 const app = buildApp();
 const server = tlsEnabled
   ? https.createServer({ key: fs.readFileSync(config.tlsKeyFile), cert: fs.readFileSync(config.tlsCertFile), minVersion: 'TLSv1.2' }, app)

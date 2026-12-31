@@ -1013,10 +1013,14 @@ describe('Joining set-up fields and the printed BGV report', () => {
     };
     give('unmaze', 'Acme Sheet Client', 'Level 3', addDays(today(), -2)); give('unmaze', 'Beta Sheet Client', 'Level 5', null); give('unmaze', 'Gone Sheet Client', 'Level 1', null);
     give('basecamp', 'Acme Sheet Client', 'Y', addDays(today(), -1)); give('basecamp', 'Beta Sheet Client', 'N', null); give('dropbox', 'Beta Sheet Client', 'Y', null);
-    pg = (await hr.get(url)).text; for (const re of [/Acme Sheet Client<\/a>/, /Beta Sheet Client<\/a>/, /Gone Sheet Client <span class="badge bad">exited/, /Level 3/, /Level 5/, /not recorded/]) assert.match(pg, re);
-    const list = (await hr.get('/onboarding/sheets/unmaze')).text; assert.match(list, /Client access/); assert.match(list, /Acme Sheet Client \(Level 3, /); assert.match(list, /Beta Sheet Client \(Level 5\)/);
+    pg = (await hr.get(url)).text; for (const re of [/Acme Sheet Client<\/a>/, /Beta Sheet Client<\/a>/, /Gone Sheet Client <span class="badge bad">exited/, /Level 3/, /Level 5/]) assert.match(pg, re);
+    assert.match(pg, new RegExp(`Level 5</td><td>${fmtDateRx(e.join_date)}</td>`), 'no date entered: the joining date');
+    const list = (await hr.get('/onboarding/sheets/unmaze')).text; assert.match(list, /Client access/); assert.match(list, /Acme Sheet Client \(Level 3, /); assert.match(list, new RegExp(`Beta Sheet Client \\(Level 5, ${fmtDateRx(e.join_date)}\\)`));
     const bc = (await hr.get(`/onboarding/sheets/basecamp/${e.id}`)).text; assert.match(bc, /Acme Sheet Client/); assert.ok(!bc.includes('Beta Sheet Client'), 'access that was not given is not listed');
-    assert.match((await hr.get('/onboarding/sheets/dropbox')).text, /<li>Beta Sheet Client<\/li>/);
+    assert.match((await hr.get('/onboarding/sheets/dropbox')).text, /<li>Beta Sheet Client \(/);
+    // an untouched sheet of these three reads as done on the joining date; a pending or recorded one is left as it is
+    const sys = (await hr.get(`/onboarding/sheets/basecamp/${e.id}`)).text; assert.match(sys, /<option value="done" selected>Done/); assert.match(sys, new RegExp(`name="done_on" value="${e.join_date}"`)); assert.equal(sheet(e.id, 'basecamp'), undefined, 'nothing is written by looking');
+    assert.match((await hr.get(`/onboarding/sheets/system/${e.id}`)).text, /<option value="" selected>— not recorded —/, 'the other sheets have no default');
     // details typed before access moved to Client Operations are kept, not shown
     run("INSERT INTO employee_setup (employee_id, item, status, done_on, data, updated_by, updated_at) VALUES (?, 'basecamp', 'pending', NULL, ?, NULL, ?)", e.id, JSON.stringify({ projects: 'Earlier Entry' }), today());
     assert.ok(!(await hr.get(`/onboarding/sheets/basecamp/${e.id}`)).text.includes('Earlier Entry'));
@@ -1757,5 +1761,36 @@ describe('Audit log, encryption and secure coding', () => {
     const row = get('SELECT * FROM audit_log WHERE seq = 5')!; dbm.db.exec(`UPDATE audit_log SET actor_label = 'someone else' WHERE seq = 5`);
     let v = verifyAuditChain(); assert.equal(v.ok, false); assert.equal(v.brokenAt, 5); dbm.db.exec(`UPDATE audit_log SET actor_label = '${String(row.actor_label).replace(/'/g, "''")}' WHERE seq = 5`); assert.ok(verifyAuditChain().ok);
     dbm.db.exec('DELETE FROM audit_log WHERE seq = 7'); v = verifyAuditChain(); assert.equal(v.ok, false); assert.match(v.reason!, /removed|reordered|modified/);
+  });
+});
+
+describe('Client access that goes with a role in the client master', () => {
+  it('gives partner and delivery head level 6, project lead 5, support 4, with Basecamp and Dropbox from the joining date, once', async () => {
+    const { fillFromClientMasterOnce } = await import('../src/routes/ops.ts');
+    const E = (n: string) => get<any>('SELECT * FROM employees WHERE email = ?', EMAIL(n))!;
+    const sneha = E('sneha.pillai'), rohan = E('rohan.mehta'), arjun = E('arjun.das'), meera = E('meera.iyer');
+    const full = (e: any) => `${e.first_name} ${e.last_name}`;
+    run("INSERT INTO clients (name, team, status) VALUES ('Fill Client', 'Fill Team', 'Existing')");
+    const c = get<any>("SELECT id FROM clients WHERE name = 'Fill Client'")!.id;
+    run("INSERT INTO ops_choices (kind, value, head, sort) VALUES ('team', 'Fill Team', ?, 90)", full(meera));
+    run('INSERT INTO ops_client_master (client_id, partner, project_lead, project_support_1, project_support_2) VALUES (?,?,?,?,?)', c, full(sneha), full(rohan), full(arjun), 'Nobody Person');
+    const cell = (e: any, system: string) => get<any>('SELECT v.value, v.given FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id JOIN ops_access_col k ON k.id = v.col_id WHERE r.system = ? AND r.client_id = ? AND k.employee_id = ?', system, c, e.id);
+    // the record form proposes the same before anything is filled
+    const hr = await login('priya.raman');
+    const form = (await hr.get('/ops/access?client=Fill%20Client')).text;
+    assert.match(form, /<option value="6" selected>Level 6<\/option>/); assert.match(form, new RegExp(`name="dropbox_given_0" type="date" value="${sneha.join_date}"`)); assert.equal(cell(sneha, 'unmaze'), undefined);
+    // a removal and a date already recorded are respected
+    await hr.post('/ops/access/record', { client: 'Fill Client', rows: '2', employee_id_0: String(arjun.id), dropbox_given_0: today(), employee_id_1: String(rohan.id), unmaze_level_1: '2', unmaze_given_1: today() });
+    run("UPDATE ops_access_cell SET value = 'N', given = NULL WHERE row_id = (SELECT id FROM ops_access_row WHERE system = 'dropbox' AND client_id = ?) AND col_id = (SELECT id FROM ops_access_col WHERE system = 'dropbox' AND employee_id = ?)", c, arjun.id);
+
+    const done = fillFromClientMasterOnce()!; assert.ok(done && done.changes >= 11 && done.unmatched >= 1);
+    for (const [e, level] of [[sneha, 6], [meera, 6], [rohan, 5], [arjun, 4]] as Array<[any, number]>) assert.equal(cell(e, 'unmaze')!.value, `Level ${level}`, full(e));
+    assert.equal(cell(rohan, 'unmaze')!.given, today(), 'a date already entered stays');
+    assert.deepEqual({ ...cell(sneha, 'basecamp') }, { value: 'Y', given: sneha.join_date }); assert.deepEqual({ ...cell(meera, 'dropbox') }, { value: 'Y', given: meera.join_date });
+    assert.equal(cell(arjun, 'dropbox')!.value, 'N', 'removed access stays removed');
+    assert.equal(get<any>('SELECT access_level FROM client_staff WHERE client_id = ? AND employee_id = ?', c, sneha.id)!.access_level, 6);
+    assert.ok(fs.readdirSync(path.join(tmp, 'backups')).some((f) => f.includes('access-fill')), 'a backup file exists');
+    assert.equal(actions('ops.access_filled_from_master').length, 1);
+    assert.equal(fillFromClientMasterOnce(), null, 'it runs one time only');
   });
 });

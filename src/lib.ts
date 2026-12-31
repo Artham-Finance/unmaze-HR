@@ -6,6 +6,8 @@ import { config } from './config.ts';
 import { revokeSessions, setPassword, generateTempPassword } from './auth.ts';
 
 export const PII_FIELDS = ['phone', 'address', 'dob', 'emergency'] as const;
+/** Until another date is recorded, Unmaze App, Basecamp and Dropbox access is taken as given on the joining date (nothing for a joining date still to come). */
+export const defaultAccessDate = (joinDate: unknown): string | null => (typeof joinDate === 'string' && joinDate && joinDate <= today() ? joinDate : null);
 export const fullName = (e: Row | undefined) => (e ? `${e.first_name} ${e.last_name}`.trim() : '—');
 export const empName = (id: number | null | undefined) => (id ? fullName(get('SELECT first_name, last_name FROM employees WHERE id = ?', id)) : '—');
 export const activeEmployees = () => all('SELECT * FROM employees WHERE status != \'left\' AND is_active = 1 ORDER BY first_name, last_name');

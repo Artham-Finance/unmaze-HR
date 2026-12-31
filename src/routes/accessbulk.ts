@@ -13,7 +13,7 @@ import { config } from '../config.ts';
 import { audit } from '../audit.ts';
 import { needPerm, render, back, S, body } from '../http.ts';
 import { html, form, table, button, fmtDate } from '../views.ts';
-import { fullName, activeEmployees } from '../lib.ts';
+import { fullName, activeEmployees, defaultAccessDate } from '../lib.ts';
 import { today, iso } from '../clock.ts';
 import { safeCell, asDate, rawOf, textOf, parseDate, type Cellv } from '../xlsxutil.ts';
 import { validateUpload } from '../uploads.ts';
@@ -36,15 +36,15 @@ const INPUTS: Key[] = ORDER.flatMap((s) => [s, `${s}_on` as Key]);
 const norm = (h: string) => h.replace(/\s+/g, ' ').trim().toLowerCase();
 
 /* ---------- what is recorded now ---------- */
-interface Cell { eid: number; name: string; system: System; value: string; given: string | null; rowId: number; colId: number; clientId: number | null }
+interface Cell { eid: number; name: string; system: System; value: string; given: string | null; joined: string | null; rowId: number; colId: number; clientId: number | null }
 const keyOf = (eid: number, name: string, system: System) => `${eid}|${name.toLowerCase()}|${system}`;
 /** Every cell of the three matrices that belongs to someone in the directory, by employee, client (or project) and system. */
 function recorded(): Map<string, Cell[]> {
   const out = new Map<string, Cell[]>();
-  for (const x of all<any>(`SELECT k.employee_id eid, COALESCE(c.name, r.item) AS name, r.system, v.value, v.given, r.id row_id, k.id col_id, r.client_id FROM ops_access_cell v
-    JOIN ops_access_row r ON r.id = v.row_id JOIN ops_access_col k ON k.id = v.col_id LEFT JOIN clients c ON c.id = r.client_id WHERE k.employee_id IS NOT NULL ORDER BY r.id, k.id`)) {
+  for (const x of all<any>(`SELECT k.employee_id eid, COALESCE(c.name, r.item) AS name, r.system, v.value, v.given, r.id row_id, k.id col_id, r.client_id, e.join_date FROM ops_access_cell v
+    JOIN ops_access_row r ON r.id = v.row_id JOIN ops_access_col k ON k.id = v.col_id LEFT JOIN clients c ON c.id = r.client_id LEFT JOIN employees e ON e.id = k.employee_id WHERE k.employee_id IS NOT NULL ORDER BY r.id, k.id`)) {
     const key = keyOf(x.eid, x.name, x.system);
-    out.set(key, [...(out.get(key) ?? []), { eid: x.eid, name: x.name, system: x.system, value: x.value, given: x.given, rowId: x.row_id, colId: x.col_id, clientId: x.client_id }]);
+    out.set(key, [...(out.get(key) ?? []), { eid: x.eid, name: x.name, system: x.system, value: x.value, given: x.given, joined: defaultAccessDate(x.join_date), rowId: x.row_id, colId: x.col_id, clientId: x.client_id }]);
   }
   return out;
 }
@@ -57,6 +57,9 @@ function knownNames(): Map<string, { name: string; exited: boolean }> {
   for (const r of all<any>('SELECT DISTINCT item FROM ops_access_row WHERE client_id IS NULL')) if (!out.has(String(r.item).toLowerCase())) out.set(String(r.item).toLowerCase(), { name: r.item, exited: false });
   return out;
 }
+
+/** The date the pages show for a cell: the one entered, else the joining date. */
+const dated = (c: Cell | undefined): string | null => (c && hasAccess(c.value) ? c.given ?? c.joined : null);
 
 /* ---------- download ---------- */
 async function workbookFor(req: Request): Promise<Buffer> {
@@ -94,7 +97,7 @@ async function workbookFor(req: Request): Promise<Buffer> {
         const c = row.client ? best(held.get(keyOf(row.e.id, row.client, s))) : undefined; if (!c) continue;
         const at = COLUMNS.findIndex((x) => x[0] === s) + 1;
         line.getCell(at).value = safeCell(s === 'unmaze' ? (c.value === '-' ? 'None' : c.value) : c.value === 'Y' ? 'Yes' : c.value === 'N' ? 'No' : c.value);
-        if (hasAccess(c.value) && c.given) line.getCell(at + 1).value = asDate(c.given);
+        const on = dated(c); if (on) line.getCell(at + 1).value = asDate(on);
       }
     }
     const list = (f: string, title: string, error: string) => ({ type: 'list' as const, allowBlank: true, formulae: [f], showErrorMessage: true, errorTitle: title, error });
@@ -127,7 +130,7 @@ async function workbookFor(req: Request): Promise<Buffer> {
   const ab = wb.addWorksheet('About'); ab.columns = [{ width: 24 }, { width: 100 }]; ab.getColumn(1).font = { bold: true };
   ab.addRows([['Classification', 'Confidential: which employees can reach which clients. Share only with those who manage access and delete the copy when done.'], ['Exported', iso()],
     ['What this is', 'One row per employee per client: the clients the client master names them for, and every client they already have access to. Pre-filled with what is recorded now.'],
-    ['Filling in', 'Unmaze level: Level 1 to Level 6. Dropbox and Basecamp access: Yes. The "given on" columns take the date access was given (a real date or text such as 05-Jan-2026, not in the future). A date alone in Dropbox or Basecamp means Yes.'],
+    ['Filling in', 'Unmaze level: Level 1 to Level 6. Dropbox and Basecamp access: Yes. The "given on" columns take the date access was given (a real date or text such as 05-Jan-2026, not in the future). Left blank, it is taken as the joining date. A date alone in Dropbox or Basecamp means Yes.'],
     ['Removing access', 'Choose None (Unmaze) or No (Dropbox, Basecamp). Deleting a row or clearing a cell removes nothing.'],
     ['Blank cells', 'A blank cell keeps what is recorded.'],
     ['Adding a row', `Use one of the empty rows at the foot of the Access sheet: choose the employee code (the name fills in) and the client. There are ${SPARE} spare rows.`],
@@ -196,7 +199,7 @@ function check(lines: Line[]): Checked {
       if (dateText) {
         const v = l.cells[onKey]!.v; const d = parseDate(v instanceof Date || typeof v === 'number' ? v : dateText);
         if (!d) { skip(`${headerOf(onKey)}: "${dateText.slice(0, 30)}" is not a valid date (use a date or dd-mmm-yyyy)`); continue; }
-        if (d > today() && d !== cur?.given) { skip(`${headerOf(onKey)}: ${fmtDate(d)} is in the future`); continue; } // one already recorded stays re-uploadable
+        if (d > today() && d !== dated(cur)) { skip(`${headerOf(onKey)}: ${fmtDate(d)} is in the future`); continue; } // one already recorded stays re-uploadable
         date = d;
       }
       let value = '';
@@ -210,12 +213,12 @@ function check(lines: Line[]): Checked {
       else if (has) value = cur!.value;
       else { skip(`Choose the Unmaze level for the date given`); continue; }
       const gives = hasAccess(value);
-      if (date && !gives) { skip(`${headerOf(onKey)}: a date goes with access; clear it, or give ${system === 'unmaze' ? 'a level' : 'Yes'}`); continue; }
+      if (date && !gives && date !== dated(cur)) { skip(`${headerOf(onKey)}: a date goes with access; clear it, or give ${system === 'unmaze' ? 'a level' : 'Yes'}`); continue; }
       if (gives && !has && known.exited) { skip(`${known.name} has exited: access can only be removed`); continue; }
-      const toDate = gives ? date || cur?.given || null : null;
+      const toDate = gives ? date || dated(cur) || defaultAccessDate(e.join_date) : null;
       // "none" for someone without access changes nothing; otherwise the level and the date must both match
-      if (gives ? !!cur && cur.value === value && cur.given === toDate : !has) { out.unchanged++; continue; }
-      out.changes.push({ eid: e.id, code: e.code, who: fullName(e), client: known.name, system, value, typed: date, from: cur?.value ?? '', to: value, fromDate: has ? cur!.given : null, toDate });
+      if (gives ? has && cur!.value === value && dated(cur) === toDate : !has) { out.unchanged++; continue; }
+      out.changes.push({ eid: e.id, code: e.code, who: fullName(e), client: known.name, system, value, typed: date, from: cur?.value ?? '', to: value, fromDate: dated(cur), toDate });
     }
   }
   return out;
@@ -241,7 +244,7 @@ const C = { classification: 'Confidential', wide: true } as const;
 
 accessBulkRouter.get(PAGE, manage, (req, res) => {
   res.send(render(req, 'Upload client access from Excel', html`<div class="card"><ol><li><a class="btn" href="/ops/access.xlsx">Download template / current data (Excel)</a>: every employee against their clients, pre-filled with what is recorded.</li>
-  <li>On the <b>Access</b> sheet fill in the Unmaze level, Yes for Dropbox and Basecamp, and the dates access was given. A blank cell keeps what is recorded; <b>None</b> or <b>No</b> removes access. Keep the heading row.</li>
+  <li>On the <b>Access</b> sheet fill in the Unmaze level, Yes for Dropbox and Basecamp, and the dates access was given (left blank, the joining date is used). A blank cell keeps what is recorded; <b>None</b> or <b>No</b> removes access. Keep the heading row.</li>
   <li>Upload it here. You see every change and every skipped row first; nothing is saved until you confirm, and a backup is taken before saving.</li></ol>
   ${form(req.sess!.csrf, `${PAGE}/preview`, html`<label class="f"><span>Excel file (.xlsx, up to 5 MB) <b class="req">*</b></span><input type="file" name="file" accept=".xlsx" required></label>${button('Preview', 'primary')}`, { multipart: true })}
   <p class="muted small"><a href="/ops/access">← Back to the access matrix</a></p></div>`, C));

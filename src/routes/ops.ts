@@ -1,17 +1,19 @@
 // Client Operations (OPS): overview, weekly meeting tracker, access matrices and MFA status. The client master is in opsclients.ts.
 // Seeded from the "Client Operations - Database" workbook (scripts/import-client-ops.ts). Managers and HR only.
 import { Router, type Request } from 'express';
-import { all, get, run, tx } from '../db.ts';
-import { audit } from '../audit.ts';
+import { all, get, run, tx, db } from '../db.ts';
+import { audit, SYSTEM, type Actor } from '../audit.ts';
 import { needPerm, render, back, flash, notFound, S, I, body, idParam } from '../http.ts';
 import { html, raw, table, form, input, select, button, badge, fmtDate, opts } from '../views.ts';
-import { fullName, activeEmployees } from '../lib.ts';
+import { fullName, activeEmployees, defaultAccessDate } from '../lib.ts';
 import { today, isDate, iso, addDays, dow } from '../clock.ts';
 import { norm, syncStaffLevel, matchPerson } from '../opsimport.ts';
 import { clientRoles } from './opsclients.ts';
 import { PRINTER } from './opschecklists.ts';
 import { can } from '../rbac.ts';
 import { config } from '../config.ts';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const opsRouter = Router();
 const view = needPerm('ops.view'), manage = needPerm('ops.manage');
@@ -264,12 +266,12 @@ opsRouter.get('/ops/msme', view, (_req, res) => res.redirect(303, '/ops/clients#
 /* ---------- access matrices ---------- */
 const systemOf = (v: unknown): System => (typeof v === 'string' && Object.hasOwn(SYSTEMS, v) ? (v as System) : 'unmaze');
 const cellBadge = (v: string, given?: string | null) => (!v ? '' : hasAccess(v) ? html`${badge(v, 'ok')}${given ? html`<small class="given">${fmtDate(given)}</small>` : ''}` : html`<span class="muted">${v}</span>`);
-const columnsOf = (system: System) => all('SELECT k.*, e.status emp FROM ops_access_col k LEFT JOIN employees e ON e.id = k.employee_id WHERE k.system = ? ORDER BY k.sort, k.id', system);
+const columnsOf = (system: System) => all('SELECT k.*, e.status emp, e.join_date FROM ops_access_col k LEFT JOIN employees e ON e.id = k.employee_id WHERE k.system = ? ORDER BY k.sort, k.id', system);
 /** Rows of the matrices that are not clients in the client master (internal projects and the like). */
 const projects = () => all<{ item: string }>('SELECT DISTINCT item FROM ops_access_row WHERE client_id IS NULL ORDER BY item').map((r) => r.item);
 const MAX_PEOPLE = 50;
 const PERSON_FIELDS = ['employee_id', 'unmaze_given', 'dropbox_given', 'basecamp_given', 'unmaze_level'] as const;
-type Emp = { id: number; code?: string; first_name: string; last_name: string };
+type Emp = { id: number; code?: string; first_name: string; last_name: string; join_date?: string | null };
 /** Everything the record form can be opened for: the client master's clients, then matrix rows that are not clients. */
 export const accessChoices = () => {
   const names = activeClients().map((c) => String(c.name)).sort((a, b) => a.localeCompare(b));
@@ -283,7 +285,7 @@ function personFor(short: string, emps: Emp[]): Emp | null {
   const only = (hit: (first: string) => boolean) => { const found = emps.filter((e) => hit(norm(e.first_name))); return found.length === 1 ? found[0] : null; };
   return only((f) => f.startsWith(want)) ?? only((f) => f.endsWith(want));
 }
-/** The people named for a client in the client master, then anyone else with access dates already recorded for it. */
+/** The people named for a client in the client master, then anyone else with access to it. */
 export function peopleFor(name: string) {
   const emps = activeEmployees() as unknown as Emp[];
   const found = new Map<number, { e: Emp; roles: string[] }>(), unknown: string[] = [];
@@ -297,11 +299,49 @@ export function peopleFor(name: string) {
   const cells = new Map<string, { value: string; given: string | null }>();
   for (const x of all('SELECT r.system, v.value, v.given, k.employee_id FROM ops_access_row r JOIN ops_access_cell v ON v.row_id = r.id JOIN ops_access_col k ON k.id = v.col_id WHERE r.client_id = ? OR (r.client_id IS NULL AND r.item = ? COLLATE NOCASE)', client?.id ?? 0, name)) {
     cells.set(`${x.employee_id}|${x.system}`, { value: x.value, given: x.given });
-    const e = x.given && !found.has(x.employee_id) ? emps.find((p) => p.id === x.employee_id) : undefined;
+    const e = hasAccess(x.value) && !found.has(x.employee_id) ? emps.find((p) => p.id === x.employee_id) : undefined;
     if (e) add(e, 'Access recorded');
   }
   return { client, people: [...found.values()], unknown, cells };
 }
+/* ---------- access that goes with a role in the client master ---------- */
+/** Unmaze level by role: partner and delivery head 6, project lead 5, project support 4. Basecamp and Dropbox access go with it. */
+const roleLevel = (roles: string[]) => Math.max(0, ...roles.map((r) => (/^(partner|delivery)/i.test(r) ? 6 : /^project lead/i.test(r) ? 5 : /^project support/i.test(r) ? 4 : 0)));
+/** Gives everyone the client master names for a current client the access for their role, dated from their joining date.
+    Access recorded as removed stays removed, and a date already entered stays. */
+export function fillFromClientMaster(actor: Actor): { changes: number; people: number; clients: number; unmatched: number } {
+  let changes = 0; const people = new Set<number>(), clients = new Set<string>(), unmatched = new Set<string>();
+  for (const c of activeClients()) {
+    const name = String(c.name), named = peopleFor(name);
+    for (const u of named.unknown) unmatched.add(u.replace(/ \([^)]*\)$/, ''));
+    for (const { e, roles } of named.people) {
+      const level = roleLevel(roles); if (!level) continue;
+      for (const system of ['unmaze', 'basecamp', 'dropbox'] as const) {
+        const row = rowFor(system, name), col = columnFor(system, e, fullName(e));
+        const old = get<{ value: string; given: string | null }>('SELECT value, given FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col);
+        if (old && !hasAccess(old.value)) continue;
+        if (setCell(actor, system, row, { id: col, employeeId: e.id }, system === 'unmaze' ? `Level ${level}` : 'Y', old?.given ?? defaultAccessDate(e.join_date) ?? '')) { changes++; people.add(e.id); clients.add(name); }
+      }
+    }
+  }
+  return { changes, people: people.size, clients: clients.size, unmatched: unmatched.size };
+}
+const FILLED = 'ops.access_filled_from_master';
+/** Run at start-up: does the above one time only, after a database backup. Once it has filled something it never runs again,
+    so later changes and removals are left to the people who manage access. */
+export function fillFromClientMasterOnce(): (ReturnType<typeof fillFromClientMaster> & { backup: string }) | null {
+  if (get('SELECT 1 FROM audit_log WHERE action = ?', FILLED) || !get('SELECT 1 FROM clients')) return null;
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const dir = path.join(path.dirname(config.dbFile), 'backups'); fs.mkdirSync(dir, { recursive: true });
+  const backup = path.join(dir, `hr-before-access-fill-${iso().replace(/[:.]/g, '-')}.sqlite`); fs.copyFileSync(config.dbFile, backup);
+  return tx(() => {
+    const done = fillFromClientMaster(SYSTEM);
+    if (!done.changes) return null;
+    audit(SYSTEM, FILLED, 'ops_access_row', null, { ...done, backup: path.basename(backup) });
+    return { ...done, backup: path.basename(backup) };
+  });
+}
+
 /** The access matrix, with the record form for one client. `typed` puts back what was entered when it could not be saved. */
 function accessPage(req: Request, system: System, typed: Record<string, unknown> = {}): string {
   const cols = columnsOf(system);
@@ -315,9 +355,12 @@ function accessPage(req: Request, system: System, typed: Record<string, unknown>
 
   // one block per person: as typed after a mistake, else the client master's people with what is already recorded
   type Line = { i: number | string; listed: { e: Emp; roles: string[] } | null; v: Record<string, string> };
-  const already = (p: { e: Emp }) => {
+  const already = (p: { e: Emp; roles: string[] }) => {
     const at = (s: System) => known!.cells.get(`${p.e.id}|${s}`);
-    return { employee_id: String(p.e.id), unmaze_level: /^Level (\d)$/.exec(at('unmaze')?.value ?? '')?.[1] ?? '', unmaze_given: at('unmaze')?.given ?? '', dropbox_given: at('dropbox')?.given ?? '', basecamp_given: at('basecamp')?.given ?? '' };
+    // someone named in the client master with nothing recorded starts with their role's level, dated from joining
+    const level = roleLevel(p.roles), joined = defaultAccessDate(p.e.join_date) ?? '';
+    const on = (s: System) => { const c = at(s); return c ? (hasAccess(c.value) ? c.given ?? joined : '') : level ? joined : ''; };
+    return { employee_id: String(p.e.id), unmaze_level: at('unmaze') ? /^Level (\d)$/.exec(at('unmaze')!.value)?.[1] ?? '' : level ? String(level) : '', unmaze_given: on('unmaze'), dropbox_given: on('dropbox'), basecamp_given: on('basecamp') };
   };
   const sent = Math.min(Math.max(I(typed.rows) ?? 0, 0), MAX_PEOPLE);
   const lines: Line[] = sent
@@ -329,7 +372,7 @@ function accessPage(req: Request, system: System, typed: Record<string, unknown>
 
   const given = (s: System, label: string, l: Line) => {
     const on = l.listed ? known!.cells.get(`${l.listed.e.id}|${s}`) : undefined;
-    return input(`${s}_given_${l.i}`, `${label} access given on`, l.v[`${s}_given`] ?? '', { type: 'date', hint: on && hasAccess(on.value) && !on.given ? 'Has access; date not recorded' : undefined });
+    return input(`${s}_given_${l.i}`, `${label} access given on`, l.v[`${s}_given`] ?? '', { type: 'date', hint: on && hasAccess(on.value) && !on.given ? (defaultAccessDate(l.listed!.e.join_date) ? 'Joining date, until another is entered' : 'Has access; date not recorded') : undefined });
   };
   const person = (l: Line, n: number) => html`<fieldset class="accessrow" data-row>
     ${l.listed ? html`<legend>${fullName(l.listed.e)} <small class="muted">${l.listed.roles.join(', ')}</small></legend>
@@ -351,11 +394,11 @@ function accessPage(req: Request, system: System, typed: Record<string, unknown>
     ${lines.map(person)}
     <template data-row-template>${person({ i: '__', listed: null, v: {} }, 0)}</template>
     <p><button type="button" class="btn" data-add-row data-max="${MAX_PEOPLE}">+ Add employee</button></p>
-    <p class="muted small">Fill in only the systems each person has been given. To remove access, select the client's name in the table below.</p>${button('Save access', 'primary')}`)}</div>
+    <p class="muted small">People named in the client master with nothing recorded are filled in for their role (Level 6 partner and delivery head, 5 project lead, 4 project support, from their joining date); it is recorded only when you save. To remove access, select the client's name in the table below.</p>${button('Save access', 'primary')}`)}</div>
   <div class="tabs">${Object.entries(SYSTEMS).map(([k, label]) => html`<a class="tab ${k === system ? 'active' : ''}" href="/ops/access?system=${k}${here}">${label}</a>`)}</div>
-  <p class="muted">${system === 'unmaze' ? 'Access level on each client\'s Unmaze site (Level 1 to 6; "-" means none).' : 'Y = has access, N = no access.'} Select a client or project name to change its row, or to remove access.</p>
+  <p class="muted">${system === 'unmaze' ? 'Access level on each client\'s Unmaze site (Level 1 to 6; "-" means none).' : 'Y = has access, N = no access.'} Where no other date has been entered, the date shown is the joining date. Select a client or project name to change its row, or to remove access.</p>
   ${table(['Client / project', 'Team', ...cols.map((k) => (k.emp === 'left' ? html`${k.person} ${badge('left', 'bad')}` : k.person))], rows.map((r) => [
-    html`<a href="/ops/access/${r.id}">${r.item}</a>${r.status === 'Exit' ? html` ${badge('exited', 'bad')}` : ''}`, r.team ?? '—', ...cols.map((k) => { const x = cells.get(`${r.id}|${k.id}`); return cellBadge(x?.value ?? '', x?.given); })]), { empty: 'No access recorded yet.', cls: 'matrix' })}
+    html`<a href="/ops/access/${r.id}">${r.item}</a>${r.status === 'Exit' ? html` ${badge('exited', 'bad')}` : ''}`, r.team ?? '—', ...cols.map((k) => { const x = cells.get(`${r.id}|${k.id}`); return cellBadge(x?.value ?? '', x?.given ?? defaultAccessDate(k.join_date)); })]), { empty: 'No access recorded yet.', cls: 'matrix' })}
   <details class="editbox"><summary>Add a project that is not in the client master</summary>${form(csrf(req), '/ops/access/row', html`<input type="hidden" name="system" value="${system}"><div class="grid3">${input('item', 'Project name', '', { required: true })}${input('team', 'Team')}</div>${button('Add project', 'primary')}`)}</details>`, C);
 }
 opsRouter.get('/ops/access', view, (req, res) => { res.send(accessPage(req, systemOf(req.query.system))); });
@@ -386,7 +429,7 @@ export function columnFor(system: System, e: { id: number; code?: string }, name
   return run('INSERT INTO ops_access_col (system, person, employee_id, sort) VALUES (?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM ops_access_col WHERE system = ?))', system, person, e.id, system).id;
 }
 /** Writes one cell with the date the access was given, and audits it. Returns false when nothing changed. */
-export function setCell(req: Request, system: System, row: { id: number; clientId: number | null }, col: { id: number; employeeId: number | null }, value: string, given: string, source?: 'excel_upload'): boolean {
+export function setCell(req: Request | Actor, system: System, row: { id: number; clientId: number | null }, col: { id: number; employeeId: number | null }, value: string, given: string, source?: 'excel_upload'): boolean {
   const old = get<{ value: string; given: string | null }>('SELECT value, given FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col.id);
   const date = hasAccess(value) ? given || null : null;
   if ((old?.value ?? '') === value && (old?.given ?? null) === date) return false;
@@ -444,9 +487,9 @@ opsRouter.get('/ops/access/:id', view, (req, res) => {
   const r = get('SELECT * FROM ops_access_row WHERE id = ?', idParam(req));
   if (!r) return notFound(req, res);
   const system = systemOf(r.system);
-  const cols = all('SELECT k.id, k.person, v.value, v.given FROM ops_access_col k LEFT JOIN ops_access_cell v ON v.col_id = k.id AND v.row_id = ? WHERE k.system = ? ORDER BY k.sort, k.id', r.id, system);
+  const cols = all('SELECT k.id, k.person, v.value, v.given, e.join_date FROM ops_access_col k LEFT JOIN ops_access_cell v ON v.col_id = k.id AND v.row_id = ? LEFT JOIN employees e ON e.id = k.employee_id WHERE k.system = ? ORDER BY k.sort, k.id', r.id, system);
   res.send(render(req, `${r.item}: ${SYSTEMS[system]} access`, html`<p><a href="/ops/access?system=${system}">← Access matrix</a></p>
-  <div class="card">${form(csrf(req), `/ops/access/${r.id}`, html`<div class="accessgrid">${cols.map((k) => html`<fieldset><legend>${k.person}</legend>${choice(`c_${k.id}`, system === 'unmaze' ? 'Level' : 'Access', VALUES[system], k.value ?? '')}${input(`g_${k.id}`, 'Access given on', k.given ?? '', { type: 'date' })}</fieldset>`)}</div>${cols.length ? button('Save', 'primary') : html`<p class="muted">No access recorded yet. Use Record access on the matrix page.</p>`}`)}</div>`, { classification: 'Confidential' }));
+  <div class="card">${form(csrf(req), `/ops/access/${r.id}`, html`<div class="accessgrid">${cols.map((k) => html`<fieldset><legend>${k.person}</legend>${choice(`c_${k.id}`, system === 'unmaze' ? 'Level' : 'Access', VALUES[system], k.value ?? '')}${input(`g_${k.id}`, 'Access given on', k.given ?? (k.value && hasAccess(k.value) ? defaultAccessDate(k.join_date) : null) ?? '', { type: 'date' })}</fieldset>`)}</div>${cols.length ? button('Save', 'primary') : html`<p class="muted">No access recorded yet. Use Record access on the matrix page.</p>`}`)}</div>`, { classification: 'Confidential' }));
 });
 opsRouter.post('/ops/access/:id', manage, (req, res) => {
   const r = get('SELECT * FROM ops_access_row WHERE id = ?', idParam(req));
@@ -454,10 +497,11 @@ opsRouter.post('/ops/access/:id', manage, (req, res) => {
   const b = body(req), system = systemOf(r.system);
   let changed = 0;
   tx(() => {
-    for (const k of all('SELECT k.*, v.value, v.given FROM ops_access_col k LEFT JOIN ops_access_cell v ON v.col_id = k.id AND v.row_id = ? WHERE k.system = ?', r.id, system)) {
+    for (const k of all('SELECT k.*, v.value, v.given, e.join_date FROM ops_access_col k LEFT JOIN ops_access_cell v ON v.col_id = k.id AND v.row_id = ? LEFT JOIN employees e ON e.id = k.employee_id WHERE k.system = ?', r.id, system)) {
       const v = S(b[`c_${k.id}`], 20), old = String(k.value ?? '');
       if (v && v !== old && !VALUES[system].includes(v)) continue;
-      const typed = `g_${k.id}` in b ? S(b[`g_${k.id}`], 10) : String(k.given ?? '');
+      let typed = `g_${k.id}` in b ? S(b[`g_${k.id}`], 10) : String(k.given ?? '');
+      if (!k.given && typed === defaultAccessDate(k.join_date)) typed = ''; // the joining date shown by default is not a change
       if (setCell(req, system, { id: r.id, clientId: r.client_id }, { id: k.id, employeeId: k.employee_id }, v, !typed || isDate(typed) ? typed : String(k.given ?? ''))) changed++;
     }
   });
