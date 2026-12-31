@@ -7,7 +7,7 @@ import { needPerm, render, back, flash, notFound, S, I, body, idParam } from '..
 import { html, raw, table, form, input, select, button, badge, fmtDate, opts } from '../views.ts';
 import { fullName, activeEmployees } from '../lib.ts';
 import { today, isDate, iso, addDays, dow } from '../clock.ts';
-import { norm, syncStaffLevel } from '../opsimport.ts';
+import { norm, syncStaffLevel, matchPerson } from '../opsimport.ts';
 import { clientRoles } from './opsclients.ts';
 import { PRINTER } from './opschecklists.ts';
 import { config } from '../config.ts';
@@ -268,30 +268,88 @@ const columnsOf = (system: System) => all('SELECT k.*, e.status emp FROM ops_acc
 const projects = () => all<{ item: string }>('SELECT DISTINCT item FROM ops_access_row WHERE client_id IS NULL ORDER BY item').map((r) => r.item);
 const MAX_PEOPLE = 50;
 const PERSON_FIELDS = ['employee_id', 'unmaze_given', 'dropbox_given', 'basecamp_given', 'unmaze_level'] as const;
-/** The access matrix. `typed` puts back what was entered when the record form could not be saved. */
+type Emp = { id: number; code?: string; first_name: string; last_name: string };
+/** Everything the record form can be opened for: the client master's clients, then matrix rows that are not clients. */
+const accessChoices = () => {
+  const names = activeClients().map((c) => String(c.name)).sort((a, b) => a.localeCompare(b));
+  return [...names, ...projects().filter((p) => !names.some((n) => n.toLowerCase() === p.toLowerCase()))];
+};
+/** The client master often holds short names ("Guna", "Malar"): a full or first name, else the one person whose first name starts or ends with it. */
+function personFor(short: string, emps: Emp[]): Emp | null {
+  const id = matchPerson(short);
+  if (id) return emps.find((e) => e.id === id) ?? null;
+  const want = norm(short); if (want.length < 4) return null;
+  const only = (hit: (first: string) => boolean) => { const found = emps.filter((e) => hit(norm(e.first_name))); return found.length === 1 ? found[0] : null; };
+  return only((f) => f.startsWith(want)) ?? only((f) => f.endsWith(want));
+}
+/** The people named for a client in the client master, then anyone else with access dates already recorded for it. */
+function peopleFor(name: string) {
+  const emps = activeEmployees() as unknown as Emp[];
+  const found = new Map<number, { e: Emp; roles: string[] }>(), unknown: string[] = [];
+  const add = (e: Emp, role: string) => { const p = found.get(e.id) ?? { e, roles: [] }; if (!p.roles.includes(role)) p.roles.push(role); found.set(e.id, p); };
+  const client = get<{ id: number }>('SELECT id FROM clients WHERE name = ? COLLATE NOCASE', name);
+  for (const [label, value] of client ? clientRoles(client.id).filter(([label]) => label !== 'Team') : []) {
+    if (!value) continue;
+    const e = personFor(value, emps);
+    if (e) add(e, label); else unknown.push(`${value} (${label})`);
+  }
+  const cells = new Map<string, { value: string; given: string | null }>();
+  for (const x of all('SELECT r.system, v.value, v.given, k.employee_id FROM ops_access_row r JOIN ops_access_cell v ON v.row_id = r.id JOIN ops_access_col k ON k.id = v.col_id WHERE r.client_id = ? OR (r.client_id IS NULL AND r.item = ? COLLATE NOCASE)', client?.id ?? 0, name)) {
+    cells.set(`${x.employee_id}|${x.system}`, { value: x.value, given: x.given });
+    const e = x.given && !found.has(x.employee_id) ? emps.find((p) => p.id === x.employee_id) : undefined;
+    if (e) add(e, 'Access recorded');
+  }
+  return { client, people: [...found.values()], unknown, cells };
+}
+/** The access matrix, with the record form for one client. `typed` puts back what was entered when it could not be saved. */
 function accessPage(req: Request, system: System, typed: Record<string, unknown> = {}): string {
   const cols = columnsOf(system);
   const rows = all('SELECT r.*, c.status FROM ops_access_row r LEFT JOIN clients c ON c.id = r.client_id WHERE r.system = ? ORDER BY r.sort, r.id', system);
   const cells = new Map(all('SELECT v.* FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id WHERE r.system = ?', system).map((x) => [`${x.row_id}|${x.col_id}`, x]));
-  const names = activeClients().map((c) => String(c.name)).sort((a, b) => a.localeCompare(b));
-  const choices = [...names, ...projects().filter((p) => !names.some((n) => n.toLowerCase() === p.toLowerCase()))];
+  const choices = accessChoices();
+  const asked = S(typed.client ?? req.query.client, 120), chosen = choices.find((n) => n === asked) ?? '';
+  const known = chosen ? peopleFor(chosen) : null;
   const val = (k: string) => String(typed[k] ?? '');
-  const people = activeEmployees().map((e) => [e.id, fullName(e)] as [number, string]);
-  const sent = Math.min(Math.max(I(typed.rows) ?? 1, 1), MAX_PEOPLE);
-  const used = Array.from({ length: sent }, (_, i) => i).filter((i) => i === 0 || PERSON_FIELDS.some((k) => val(`${k}_${i}`)));
-  const given = (s: string, label: string, i: number) => input(`${s}_given_${i}`, `${label} access given on`, val(`${s}_given_${i}`), { type: 'date' });
-  const person = (i: number, n: number) => html`<fieldset class="accessrow" data-row><legend>Employee <span data-row-no>${n + 1}</span></legend>
-    <div class="accesswho">${select(`employee_id_${i}`, 'Employee', people, val(`employee_id_${i}`), { blank: '—', required: true })}
-      <button type="button" class="btn small" data-remove-row ${n === 0 ? raw('hidden') : ''}>Remove</button></div>
-    <div class="accessdates">${given('unmaze', 'Unmaze', i)}${given('dropbox', 'Dropbox', i)}${given('basecamp', 'Basecamp', i)}
-      <div class="level">${select(`unmaze_level_${i}`, 'Unmaze level', ['1', '2', '3', '4', '5', '6'].map((l) => [l, `Level ${l}`] as [string, string]), val(`unmaze_level_${i}`), { blank: '—' })}</div></div></fieldset>`;
+  const everyone = activeEmployees().map((e) => [e.id, fullName(e)] as [number, string]);
+
+  // one block per person: as typed after a mistake, else the client master's people with what is already recorded
+  type Line = { i: number | string; listed: { e: Emp; roles: string[] } | null; v: Record<string, string> };
+  const already = (p: { e: Emp }) => {
+    const at = (s: System) => known!.cells.get(`${p.e.id}|${s}`);
+    return { employee_id: String(p.e.id), unmaze_level: /^Level (\d)$/.exec(at('unmaze')?.value ?? '')?.[1] ?? '', unmaze_given: at('unmaze')?.given ?? '', dropbox_given: at('dropbox')?.given ?? '', basecamp_given: at('basecamp')?.given ?? '' };
+  };
+  const sent = Math.min(Math.max(I(typed.rows) ?? 0, 0), MAX_PEOPLE);
+  const lines: Line[] = sent
+    ? Array.from({ length: sent }, (_, i) => i).filter((i) => PERSON_FIELDS.some((k) => val(`${k}_${i}`)))
+      .map((i) => ({ i, listed: val(`listed_${i}`) ? known?.people.find((p) => String(p.e.id) === val(`employee_id_${i}`)) ?? null : null, v: Object.fromEntries(PERSON_FIELDS.map((k) => [k, val(`${k}_${i}`)])) }))
+    : (known?.people ?? []).map((p, i) => ({ i, listed: p, v: already(p) }));
+  if (!lines.length) lines.push({ i: 0, listed: null, v: {} });
+  const count = Math.max(sent, ...lines.map((l) => Number(l.i) + 1));
+
+  const given = (s: System, label: string, l: Line) => {
+    const on = l.listed ? known!.cells.get(`${l.listed.e.id}|${s}`) : undefined;
+    return input(`${s}_given_${l.i}`, `${label} access given on`, l.v[`${s}_given`] ?? '', { type: 'date', hint: on && hasAccess(on.value) && !on.given ? 'Has access; date not recorded' : undefined });
+  };
+  const person = (l: Line, n: number) => html`<fieldset class="accessrow" data-row>
+    ${l.listed ? html`<legend>${fullName(l.listed.e)} <small class="muted">${l.listed.roles.join(', ')}</small></legend>
+      <input type="hidden" name="employee_id_${l.i}" value="${l.listed.e.id}"><input type="hidden" name="listed_${l.i}" value="1">`
+    : html`<legend>Employee <span data-row-no>${n + 1}</span></legend>
+      <div class="accesswho">${select(`employee_id_${l.i}`, 'Employee', everyone, l.v.employee_id ?? '', { blank: '—', required: true })}
+      <button type="button" class="btn small" data-remove-row>Remove</button></div>`}
+    <div class="accessdates">${given('unmaze', 'Unmaze', l)}${given('dropbox', 'Dropbox', l)}${given('basecamp', 'Basecamp', l)}
+      <div class="level">${select(`unmaze_level_${l.i}`, 'Unmaze level', ['1', '2', '3', '4', '5', '6'].map((x) => [x, `Level ${x}`] as [string, string]), l.v.unmaze_level ?? '', { blank: '—' })}</div></div></fieldset>`;
+  const here = chosen ? `&client=${encodeURIComponent(chosen)}` : '';
   return render(req, 'Access matrix', html`
-  <div class="card"><h2>Record access</h2>${form(csrf(req), '/ops/access/record', html`<input type="hidden" name="rows" value="${sent}">
-    <div class="grid3">${select('client', 'Client', opts(choices), val('client'), { blank: '—', required: true })}</div>
-    ${used.map(person)}
+  <div class="card"><h2>Record access</h2>
+    <form method="get" action="/ops/access" class="filters accessclient" data-auto-submit><input type="hidden" name="system" value="${system}">${select('client', 'Client', opts(choices), chosen, { blank: '—', required: true })}<button class="btn" type="submit">Show employees</button></form>
+    ${!chosen ? html`<p class="muted">Choose a client to see the people named for it in the client master.</p>` : form(csrf(req), '/ops/access/record', html`<input type="hidden" name="client" value="${chosen}"><input type="hidden" name="rows" value="${count}">
+    ${known!.client && !known!.people.length ? html`<p class="muted">No one in the employee directory is named for this client in the client master yet. <a href="/ops/clients/${known!.client.id}">Open the client</a></p>` : ''}
+    ${known!.unknown.length ? html`<p class="muted small">In the client master but not found in the employee directory: ${known!.unknown.join(', ')}.</p>` : ''}
+    ${lines.map(person)}
+    <template data-row-template>${person({ i: '__', listed: null, v: {} }, 0)}</template>
     <p><button type="button" class="btn" data-add-row data-max="${MAX_PEOPLE}">+ Add employee</button></p>
-    <p class="muted small">Fill in only the systems each person has been given. The others stay as they are.</p>${button('Save access', 'primary')}`)}</div>
-  <div class="tabs">${Object.entries(SYSTEMS).map(([k, label]) => html`<a class="tab ${k === system ? 'active' : ''}" href="/ops/access?system=${k}">${label}</a>`)}</div>
+    <p class="muted small">Fill in only the systems each person has been given. To remove access, select the client's name in the table below.</p>${button('Save access', 'primary')}`)}</div>
+  <div class="tabs">${Object.entries(SYSTEMS).map(([k, label]) => html`<a class="tab ${k === system ? 'active' : ''}" href="/ops/access?system=${k}${here}">${label}</a>`)}</div>
   <p class="muted">${system === 'unmaze' ? 'Access level on each client\'s Unmaze site (Level 1 to 6; "-" means none).' : 'Y = has access, N = no access.'} Select a client or project name to change its row, or to remove access.</p>
   ${table(['Client / project', 'Team', ...cols.map((k) => (k.emp === 'left' ? html`${k.person} ${badge('left', 'bad')}` : k.person))], rows.map((r) => [
     html`<a href="/ops/access/${r.id}">${r.item}</a>${r.status === 'Exit' ? html` ${badge('exited', 'bad')}` : ''}`, r.team ?? '—', ...cols.map((k) => { const x = cells.get(`${r.id}|${k.id}`); return cellBadge(x?.value ?? '', x?.given); })]), { empty: 'No access recorded yet.', cls: 'matrix' })}
@@ -339,15 +397,14 @@ opsRouter.post('/ops/access/record', manage, (req, res) => {
   const b = body(req);
   // on a mistake the page comes back with everything still filled in, so a long list of people is not typed twice
   const fail = (why: string) => { flash(req, `${why}. Nothing was saved.`, 'err'); res.status(422).send(accessPage(req, 'unmaze', b)); };
-  const name = [...activeClients().map((c) => String(c.name)), ...projects()].find((n) => n === S(b.client, 120));
+  const name = accessChoices().find((n) => n === S(b.client, 120));
   if (!name) return fail('Choose a client from the list');
-  const entries: Array<{ e: { id: number; code?: string; first_name: string; last_name: string }; wanted: Array<[System, string, string]> }> = [];
+  const entries: Array<{ e: Emp; wanted: Array<[System, string, string]> }> = [];
   for (let i = 0; i < Math.min(Math.max(I(b.rows) ?? 1, 1), MAX_PEOPLE); i++) {
     if (!PERSON_FIELDS.some((k) => S(b[`${k}_${i}`], 12))) continue; // a removed or untouched block
-    const e = get<{ id: number; code?: string; first_name: string; last_name: string }>("SELECT * FROM employees WHERE id = ? AND status != 'left'", I(b[`employee_id_${i}`]));
+    const e = get<Emp>("SELECT * FROM employees WHERE id = ? AND status != 'left'", I(b[`employee_id_${i}`]));
     if (!e) return fail('Choose the employee from the list for every line filled in');
     const who = fullName(e);
-    if (entries.some((x) => x.e.id === e.id)) return fail(`${who} is listed twice`);
     const level = S(b[`unmaze_level_${i}`], 2);
     const dates = { unmaze: S(b[`unmaze_given_${i}`], 10), dropbox: S(b[`dropbox_given_${i}`], 10), basecamp: S(b[`basecamp_given_${i}`], 10) };
     if (level && !/^[1-6]$/.test(level)) return fail(`The Unmaze level is 1 to 6 (${who})`);
@@ -357,19 +414,28 @@ opsRouter.post('/ops/access/record', manage, (req, res) => {
     if (level) wanted.push(['unmaze', `Level ${level}`, dates.unmaze]);
     if (dates.dropbox) wanted.push(['dropbox', 'Y', dates.dropbox]);
     if (dates.basecamp) wanted.push(['basecamp', 'Y', dates.basecamp]);
-    if (!wanted.length) return fail(`Enter an Unmaze level, or the date access was given for Dropbox or Basecamp, for ${who}`);
+    if (!wanted.length) {
+      if (b[`listed_${i}`]) continue; // listed from the client master, nothing to record for them
+      return fail(`Enter an Unmaze level, or the date access was given for Dropbox or Basecamp, for ${who}`);
+    }
+    if (entries.some((x) => x.e.id === e.id)) return fail(`${who} is listed twice`);
     entries.push({ e, wanted });
   }
-  if (!entries.length) return fail('Choose at least one employee');
+  if (!entries.length) return fail('Enter a level or a date for at least one person');
+  const saved: string[] = [];
   tx(() => {
-    for (const { e, wanted } of entries) for (const [system, value, date] of wanted) {
-      const row = rowFor(system, name), col = columnFor(system, e, fullName(e));
-      // a level saved again without a date keeps the date already recorded
-      const kept = date || (get<{ given: string | null }>('SELECT given FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col)?.given ?? '');
-      setCell(req, system, row, { id: col, employeeId: e.id }, value, kept);
+    for (const { e, wanted } of entries) {
+      const done: string[] = [];
+      for (const [system, value, date] of wanted) {
+        const row = rowFor(system, name), col = columnFor(system, e, fullName(e));
+        // a level saved again without a date keeps the date already recorded
+        const kept = date || (get<{ given: string | null }>('SELECT given FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col)?.given ?? '');
+        if (setCell(req, system, row, { id: col, employeeId: e.id }, value, kept)) done.push(system === 'unmaze' ? `Unmaze ${value}` : SYSTEMS[system]);
+      }
+      if (done.length) saved.push(`${fullName(e)} (${done.join(', ')})`);
     }
   });
-  back(req, res, `/ops/access?system=${entries[0].wanted[0][0]}`, `Access saved at ${name}: ${entries.map(({ e, wanted }) => `${fullName(e)} (${wanted.map(([s, v]) => (s === 'unmaze' ? `Unmaze ${v}` : SYSTEMS[s])).join(', ')})`).join('; ')}.`);
+  back(req, res, `/ops/access?system=${entries[0].wanted[0][0]}&client=${encodeURIComponent(name)}`, saved.length ? `Access saved at ${name}: ${saved.join('; ')}.` : 'Nothing changed.');
 });
 opsRouter.get('/ops/access/:id', view, (req, res) => {
   const r = get('SELECT * FROM ops_access_row WHERE id = ?', idParam(req));

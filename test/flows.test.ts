@@ -1451,7 +1451,8 @@ describe('Client operations (OPS) tab', () => {
     const hr = await login('priya.raman'); const acme = clientId('Acme Test');
     const sneha = get<any>('SELECT id FROM employees WHERE email = ?', EMAIL('sneha.pillai'))!.id;
     const cell = (system: string) => get<any>('SELECT v.value, v.given FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id JOIN ops_access_col k ON k.id = v.col_id WHERE r.system = ? AND r.client_id = ? AND k.employee_id = ?', system, acme, sneha);
-    const page = (await hr.get('/ops/access')).text;
+    assert.match((await hr.get('/ops/access')).text, /Choose a client to see the people named for it/);
+    const page = (await hr.get('/ops/access?client=Acme%20Test')).text;
     assert.match(page, /<h2>Record access<\/h2>[\s\S]*<select name="client"[\s\S]*>Acme Test<\/option>[\s\S]*name="employee_id_0"[\s\S]*name="unmaze_given_0"[\s\S]*name="dropbox_given_0"[\s\S]*name="basecamp_given_0"[\s\S]*name="unmaze_level_0"[\s\S]*Level 6[\s\S]*data-add-row/, 'the three dates come first, the level after them');
     const base: Record<string, string> = { client: 'Acme Test', rows: '1', employee_id_0: String(sneha) };
     const send = (extra: Record<string, string>) => hr.post('/ops/access/record', { ...base, ...extra });
@@ -1479,6 +1480,18 @@ describe('Client operations (OPS) tab', () => {
     assert.match((await hr.get(`/ops/access/${at.rid}`)).text, new RegExp(`name="g_${at.cid}"[^>]*value="2027-01-05"`));
     await hr.post(`/ops/access/${at.rid}`, { [`c_${at.cid}`]: 'N', [`g_${at.cid}`]: '2027-01-05' });
     assert.deepEqual({ ...cell('dropbox') }, { value: 'N', given: null }, 'removed access keeps no date');
+    // the people named in the client master are listed first, with what is already recorded; short names are matched
+    const before = get<any>('SELECT partner, project_lead, project_support_1, project_support_2 FROM ops_client_master WHERE client_id = ?', acme)!;
+    run("UPDATE ops_client_master SET partner = 'Falcon', project_lead = 'Sneh', project_support_1 = 'Sneha Pillai', project_support_2 = NULL WHERE client_id = ?", acme);
+    const listed = (await hr.get('/ops/access?client=Acme%20Test')).text;
+    assert.match(listed, /<legend>Sneha Pillai <small class="muted">Project lead, Project support 1<\/small><\/legend>\s*<input type="hidden" name="employee_id_\d+"/);
+    assert.match(listed, /not found in the employee directory: Falcon \(Partner in charge\)/);
+    assert.match(listed, /value="2027-01-04"/); assert.match(listed, /<option value="4" selected>Level 4<\/option>/);
+    assert.match(listed, /data-row-template[\s\S]*name="employee_id___"[\s\S]*data-add-row/);
+    const blank = { client: 'Acme Test', rows: '1', listed_0: '1', employee_id_0: String(sneha) };
+    assert.match(await say({ ...blank, employee_id_0: String(sneha), listed_0: '1' }), /Enter a level or a date for at least one person/, 'a listed person left empty is not an error of its own');
+    assert.match(await say({ listed_0: '1', unmaze_level_0: '4', unmaze_given_0: '2027-01-04' }), /Nothing changed/);
+    run('UPDATE ops_client_master SET partner = ?, project_lead = ?, project_support_1 = ?, project_support_2 = ? WHERE client_id = ?', before.partner, before.project_lead, before.project_support_1, before.project_support_2, acme);
     assert.equal((await (await login('rohan.mehta')).post('/ops/access/record', { ...base, unmaze_level_0: '1' })).status, 403);
   });
 

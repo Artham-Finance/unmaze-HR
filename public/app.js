@@ -99,20 +99,28 @@ document.addEventListener('submit', function (e) {
     });
   });
 })();
-// Repeating blocks in a form (one per employee on the access matrix): "Add" copies the last block, empties it and gives
-// its fields the next number. Removing a block leaves a gap in the numbers, which the server skips.
+// Choosing from a picker form (the client on the access matrix) shows the result straight away.
+document.addEventListener('change', function (e) {
+  var f = e.target.form; if (f && f.hasAttribute('data-auto-submit') && e.target.tagName === 'SELECT' && e.target.value) f.submit();
+});
+// Repeating blocks in a form (one per employee on the access matrix): "Add" puts in a blank block from the template and
+// gives its fields the next number. Removing a block leaves a gap in the numbers, which the server skips.
 (function () {
   var add = document.querySelector('[data-add-row]'); if (!add) return;
   var form = add.form, count = form.elements.rows, max = Number(add.dataset.max);
   function renumber() {
     var blocks = form.querySelectorAll('[data-row]');
-    blocks.forEach(function (b, i) { b.querySelector('[data-row-no]').textContent = i + 1; b.querySelector('[data-remove-row]').hidden = blocks.length === 1; });
+    blocks.forEach(function (b, i) {
+      var no = b.querySelector('[data-row-no]'), remove = b.querySelector('[data-remove-row]'); // people listed from the client master have neither
+      if (no) no.textContent = i + 1;
+      if (remove) remove.hidden = blocks.length === 1;
+    });
   }
   add.addEventListener('click', function () {
     var next = Number(count.value); if (next >= max) return;
-    var blocks = form.querySelectorAll('[data-row]'), last = blocks[blocks.length - 1], copy = last.cloneNode(true);
-    copy.querySelectorAll('[name]').forEach(function (f) { f.name = f.name.replace(/_\d+$/, '_' + next); if (f.tagName === 'SELECT') f.selectedIndex = 0; else f.value = ''; });
-    last.insertAdjacentElement('afterend', copy); count.value = next + 1; renumber();
+    var blank = form.querySelector('[data-row-template]'), copy = blank.content.firstElementChild.cloneNode(true);
+    copy.querySelectorAll('[name]').forEach(function (f) { f.name = f.name.replace(/___$/, '_' + next); });
+    blank.parentNode.insertBefore(copy, blank); count.value = next + 1; renumber();
     copy.querySelector('select').focus();
   });
   form.addEventListener('click', function (e) {
