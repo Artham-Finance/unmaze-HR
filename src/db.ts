@@ -52,6 +52,8 @@ export function openDb(file = config.dbFile) {
   const master = (db.prepare('PRAGMA table_info(ops_client_master)').all() as Array<{ name: string }>).map((c) => c.name);
   for (const col of ['msme', 'msme_number', 'mandate_start', 'project_support_1', 'project_support_2']) if (!master.includes(col)) db.exec(`ALTER TABLE ops_client_master ADD COLUMN ${col} TEXT`);
   migrateMsmeIntoClientMaster(db, file);
+  // migration: the access matrix records the date each access was given; existing entries keep NULL
+  if (!(db.prepare('PRAGMA table_info(ops_access_cell)').all() as Array<{ name: string }>).some((c) => c.name === 'given')) db.exec('ALTER TABLE ops_access_cell ADD COLUMN given TEXT');
   // migration: the rating scale grew from 3 to 4 levels (adds "Superior Performance"); rebuild the table to widen its CHECK, keeping rows
   const sc = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'appraisal_scores'").get() as { sql: string } | undefined;
   if (sc?.sql.includes('BETWEEN 1 AND 3')) { db.exec('ALTER TABLE appraisal_scores RENAME TO appraisal_scores_old'); db.exec(SCHEMA); db.exec('INSERT INTO appraisal_scores SELECT * FROM appraisal_scores_old; DROP TABLE appraisal_scores_old'); }

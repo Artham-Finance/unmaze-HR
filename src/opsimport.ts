@@ -54,7 +54,7 @@ export function syncMatrixLevel(clientId: number, employeeId: number, person: st
     if (level === null || get("SELECT 1 FROM ops_access_col WHERE system = 'unmaze' AND person = ?", person)) return;
     col = run("INSERT INTO ops_access_col (system, person, employee_id, sort) VALUES ('unmaze', ?, ?, (SELECT COALESCE(MAX(sort),0)+1 FROM ops_access_col WHERE system = 'unmaze'))", person, employeeId).id;
   }
-  run('INSERT INTO ops_access_cell (row_id, col_id, value) VALUES (?,?,?) ON CONFLICT(row_id, col_id) DO UPDATE SET value = excluded.value', row.id, col, level === null ? '-' : `Level ${level}`);
+  run('INSERT INTO ops_access_cell (row_id, col_id, value) VALUES (?,?,?) ON CONFLICT(row_id, col_id) DO UPDATE SET value = excluded.value, given = CASE WHEN excluded.value = \'-\' THEN NULL ELSE given END', row.id, col, level === null ? '-' : `Level ${level}`);
 }
 
 const sheet = (wb: Workbook, re: RegExp): Worksheet => {

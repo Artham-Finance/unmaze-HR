@@ -3,7 +3,7 @@
 import { Router, type Request } from 'express';
 import { all, get, run, tx } from '../db.ts';
 import { audit } from '../audit.ts';
-import { needPerm, render, back, notFound, S, I, body, idParam } from '../http.ts';
+import { needPerm, render, back, flash, notFound, S, I, body, idParam } from '../http.ts';
 import { html, raw, table, form, input, select, button, badge, fmtDate, opts } from '../views.ts';
 import { fullName, activeEmployees } from '../lib.ts';
 import { today, isDate, iso, addDays, dow } from '../clock.ts';
@@ -262,21 +262,42 @@ opsRouter.get('/ops/msme', view, (_req, res) => res.redirect(303, '/ops/clients#
 
 /* ---------- access matrices ---------- */
 const systemOf = (v: unknown): System => (typeof v === 'string' && Object.hasOwn(SYSTEMS, v) ? (v as System) : 'unmaze');
-const cellBadge = (v: string) => (!v ? '' : hasAccess(v) ? badge(v, 'ok') : html`<span class="muted">${v}</span>`);
-opsRouter.get('/ops/access', view, (req, res) => {
-  const system = systemOf(req.query.system);
-  const cols = all('SELECT k.*, e.status emp FROM ops_access_col k LEFT JOIN employees e ON e.id = k.employee_id WHERE k.system = ? ORDER BY k.sort, k.id', system);
+const cellBadge = (v: string, given?: string | null) => (!v ? '' : hasAccess(v) ? html`${badge(v, 'ok')}${given ? html`<small class="given">${fmtDate(given)}</small>` : ''}` : html`<span class="muted">${v}</span>`);
+const columnsOf = (system: System) => all('SELECT k.*, e.status emp FROM ops_access_col k LEFT JOIN employees e ON e.id = k.employee_id WHERE k.system = ? ORDER BY k.sort, k.id', system);
+/** Rows of the matrices that are not clients in the client master (internal projects and the like). */
+const projects = () => all<{ item: string }>('SELECT DISTINCT item FROM ops_access_row WHERE client_id IS NULL ORDER BY item').map((r) => r.item);
+const MAX_PEOPLE = 50;
+const PERSON_FIELDS = ['employee_id', 'unmaze_given', 'dropbox_given', 'basecamp_given', 'unmaze_level'] as const;
+/** The access matrix. `typed` puts back what was entered when the record form could not be saved. */
+function accessPage(req: Request, system: System, typed: Record<string, unknown> = {}): string {
+  const cols = columnsOf(system);
   const rows = all('SELECT r.*, c.status FROM ops_access_row r LEFT JOIN clients c ON c.id = r.client_id WHERE r.system = ? ORDER BY r.sort, r.id', system);
-  const cells = new Map(all('SELECT v.* FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id WHERE r.system = ?', system).map((x) => [`${x.row_id}|${x.col_id}`, x.value as string]));
-  const free = activeEmployees().filter((e) => !cols.some((k) => k.employee_id === e.id)).map((e) => [e.id, fullName(e)] as [number, string]);
-  res.send(render(req, 'Access matrix', html`
+  const cells = new Map(all('SELECT v.* FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id WHERE r.system = ?', system).map((x) => [`${x.row_id}|${x.col_id}`, x]));
+  const names = activeClients().map((c) => String(c.name)).sort((a, b) => a.localeCompare(b));
+  const choices = [...names, ...projects().filter((p) => !names.some((n) => n.toLowerCase() === p.toLowerCase()))];
+  const val = (k: string) => String(typed[k] ?? '');
+  const people = activeEmployees().map((e) => [e.id, fullName(e)] as [number, string]);
+  const sent = Math.min(Math.max(I(typed.rows) ?? 1, 1), MAX_PEOPLE);
+  const used = Array.from({ length: sent }, (_, i) => i).filter((i) => i === 0 || PERSON_FIELDS.some((k) => val(`${k}_${i}`)));
+  const given = (s: string, label: string, i: number) => input(`${s}_given_${i}`, `${label} access given on`, val(`${s}_given_${i}`), { type: 'date' });
+  const person = (i: number, n: number) => html`<fieldset class="accessrow" data-row><legend>Employee <span data-row-no>${n + 1}</span></legend>
+    <div class="accesswho">${select(`employee_id_${i}`, 'Employee', people, val(`employee_id_${i}`), { blank: '—', required: true })}
+      <button type="button" class="btn small" data-remove-row ${n === 0 ? raw('hidden') : ''}>Remove</button></div>
+    <div class="accessdates">${given('unmaze', 'Unmaze', i)}${given('dropbox', 'Dropbox', i)}${given('basecamp', 'Basecamp', i)}
+      <div class="level">${select(`unmaze_level_${i}`, 'Unmaze level', ['1', '2', '3', '4', '5', '6'].map((l) => [l, `Level ${l}`] as [string, string]), val(`unmaze_level_${i}`), { blank: '—' })}</div></div></fieldset>`;
+  return render(req, 'Access matrix', html`
+  <div class="card"><h2>Record access</h2>${form(csrf(req), '/ops/access/record', html`<input type="hidden" name="rows" value="${sent}">
+    <div class="grid3">${select('client', 'Client', opts(choices), val('client'), { blank: '—', required: true })}</div>
+    ${used.map(person)}
+    <p><button type="button" class="btn" data-add-row data-max="${MAX_PEOPLE}">+ Add employee</button></p>
+    <p class="muted small">Fill in only the systems each person has been given. The others stay as they are.</p>${button('Save access', 'primary')}`)}</div>
   <div class="tabs">${Object.entries(SYSTEMS).map(([k, label]) => html`<a class="tab ${k === system ? 'active' : ''}" href="/ops/access?system=${k}">${label}</a>`)}</div>
-  <p class="muted">${system === 'unmaze' ? 'Access level on each client\'s Unmaze site (Level 1 to 6; "-" means none).' : 'Y = has access, N = no access.'} Select a client or project name to change its row.</p>
+  <p class="muted">${system === 'unmaze' ? 'Access level on each client\'s Unmaze site (Level 1 to 6; "-" means none).' : 'Y = has access, N = no access.'} Select a client or project name to change its row, or to remove access.</p>
   ${table(['Client / project', 'Team', ...cols.map((k) => (k.emp === 'left' ? html`${k.person} ${badge('left', 'bad')}` : k.person))], rows.map((r) => [
-    html`<a href="/ops/access/${r.id}">${r.item}</a>${r.status === 'Exit' ? html` ${badge('exited', 'bad')}` : ''}`, r.team ?? '—', ...cols.map((k) => cellBadge(cells.get(`${r.id}|${k.id}`) ?? ''))]), { empty: 'No rows yet.', cls: 'matrix' })}
-  <div class="cols"><div class="card"><h2>Add a client or project</h2>${form(csrf(req), '/ops/access/row', html`<input type="hidden" name="system" value="${system}">${input('item', 'Name', '', { required: true })}${input('team', 'Team')}${button('Add row', 'primary')}`)}</div>
-  <div class="card"><h2>Add a person</h2>${free.length ? form(csrf(req), '/ops/access/person', html`<input type="hidden" name="system" value="${system}">${select('employee_id', 'Employee', free, '', { blank: '—', required: true })}${button('Add column', 'primary')}`) : html`<p class="muted">Every current employee already has a column.</p>`}</div></div>`, C));
-});
+    html`<a href="/ops/access/${r.id}">${r.item}</a>${r.status === 'Exit' ? html` ${badge('exited', 'bad')}` : ''}`, r.team ?? '—', ...cols.map((k) => { const x = cells.get(`${r.id}|${k.id}`); return cellBadge(x?.value ?? '', x?.given); })]), { empty: 'No access recorded yet.', cls: 'matrix' })}
+  <details class="editbox"><summary>Add a project that is not in the client master</summary>${form(csrf(req), '/ops/access/row', html`<input type="hidden" name="system" value="${system}"><div class="grid3">${input('item', 'Project name', '', { required: true })}${input('team', 'Team')}</div>${button('Add project', 'primary')}`)}</details>`, C);
+}
+opsRouter.get('/ops/access', view, (req, res) => { res.send(accessPage(req, systemOf(req.query.system))); });
 opsRouter.post('/ops/access/row', manage, (req, res) => {
   const b = body(req), system = systemOf(b.system), item = S(b.item, 120), page = `/ops/access?system=${system}`;
   if (!item) return back(req, res, page, 'Name is required.', 'err');
@@ -285,20 +306,78 @@ opsRouter.post('/ops/access/row', manage, (req, res) => {
   const id = run('INSERT INTO ops_access_row (system, item, team, client_id, sort) VALUES (?,?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM ops_access_row WHERE system = ?))', system, item, S(b.team, 60) || null, client, system).id;
   audit(req, 'ops.access_row_added', 'ops_access_row', id, { system }); back(req, res, `/ops/access/${id}`, 'Row added. Set who has access.');
 });
-opsRouter.post('/ops/access/person', manage, (req, res) => {
-  const b = body(req), system = systemOf(b.system), page = `/ops/access?system=${system}`;
-  const e = get("SELECT * FROM employees WHERE id = ? AND status != 'left'", I(b.employee_id));
-  if (!e || get('SELECT 1 FROM ops_access_col WHERE system = ? AND (employee_id = ? OR person = ?)', system, e.id, fullName(e))) return back(req, res, page, 'Choose an employee who is not already listed.', 'err');
-  const id = run('INSERT INTO ops_access_col (system, person, employee_id, sort) VALUES (?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM ops_access_col WHERE system = ?))', system, fullName(e), e.id, system).id;
-  audit(req, 'ops.access_person_added', 'employee', e.id, { system, column: id }); back(req, res, page, 'Column added.');
+/** Finds, or adds, the matrix row for a client or project in one system. */
+function rowFor(system: System, name: string) {
+  const c = get<{ id: number; team: string | null }>('SELECT id, team FROM clients WHERE name = ? COLLATE NOCASE', name);
+  const ex = (c && get<{ id: number; client_id: number | null }>('SELECT id, client_id FROM ops_access_row WHERE system = ? AND client_id = ?', system, c.id))
+    || get<{ id: number; client_id: number | null }>('SELECT id, client_id FROM ops_access_row WHERE system = ? AND item = ? COLLATE NOCASE', system, name);
+  if (ex) { if (c && !ex.client_id) run('UPDATE ops_access_row SET client_id = ? WHERE id = ?', c.id, ex.id); return { id: ex.id, clientId: ex.client_id ?? c?.id ?? null }; }
+  const team = c?.team ?? get<{ team: string | null }>('SELECT team FROM ops_access_row WHERE item = ? COLLATE NOCASE AND team IS NOT NULL', name)?.team ?? null;
+  const id = run('INSERT INTO ops_access_row (system, item, team, client_id, sort) VALUES (?,?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM ops_access_row WHERE system = ?))', system, name, team, c?.id ?? null, system).id;
+  return { id, clientId: c?.id ?? null };
+}
+/** Finds, or adds, the matrix column for an employee in one system. A column imported under the same name is taken to be theirs. */
+function columnFor(system: System, e: { id: number; code?: string }, name: string): number {
+  const ex = get<{ id: number; employee_id: number | null }>('SELECT id, employee_id FROM ops_access_col WHERE system = ? AND employee_id = ?', system, e.id)
+    ?? get<{ id: number; employee_id: number | null }>('SELECT id, employee_id FROM ops_access_col WHERE system = ? AND person = ? AND employee_id IS NULL', system, name);
+  if (ex) { if (!ex.employee_id) run('UPDATE ops_access_col SET employee_id = ? WHERE id = ?', e.id, ex.id); return ex.id; }
+  const person = get('SELECT 1 FROM ops_access_col WHERE system = ? AND person = ?', system, name) ? `${name} (${e.code ?? e.id})` : name;
+  return run('INSERT INTO ops_access_col (system, person, employee_id, sort) VALUES (?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM ops_access_col WHERE system = ?))', system, person, e.id, system).id;
+}
+/** Writes one cell with the date the access was given, and audits it. Returns false when nothing changed. */
+function setCell(req: Request, system: System, row: { id: number; clientId: number | null }, col: { id: number; employeeId: number | null }, value: string, given: string): boolean {
+  const old = get<{ value: string; given: string | null }>('SELECT value, given FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col.id);
+  const date = hasAccess(value) ? given || null : null;
+  if ((old?.value ?? '') === value && (old?.given ?? null) === date) return false;
+  run('DELETE FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col.id);
+  if (value) run('INSERT INTO ops_access_cell (row_id, col_id, value, given) VALUES (?,?,?,?)', row.id, col.id, value, date);
+  if (system === 'unmaze') syncStaffLevel(row.clientId, col.employeeId, value);
+  audit(req, 'ops.access_changed', 'ops_access_row', row.id, { system, column: col.id, from: old?.value ?? null, to: value || null, given: date });
+  return true;
+}
+opsRouter.post('/ops/access/record', manage, (req, res) => {
+  const b = body(req);
+  // on a mistake the page comes back with everything still filled in, so a long list of people is not typed twice
+  const fail = (why: string) => { flash(req, `${why}. Nothing was saved.`, 'err'); res.status(422).send(accessPage(req, 'unmaze', b)); };
+  const name = [...activeClients().map((c) => String(c.name)), ...projects()].find((n) => n === S(b.client, 120));
+  if (!name) return fail('Choose a client from the list');
+  const entries: Array<{ e: { id: number; code?: string; first_name: string; last_name: string }; wanted: Array<[System, string, string]> }> = [];
+  for (let i = 0; i < Math.min(Math.max(I(b.rows) ?? 1, 1), MAX_PEOPLE); i++) {
+    if (!PERSON_FIELDS.some((k) => S(b[`${k}_${i}`], 12))) continue; // a removed or untouched block
+    const e = get<{ id: number; code?: string; first_name: string; last_name: string }>("SELECT * FROM employees WHERE id = ? AND status != 'left'", I(b[`employee_id_${i}`]));
+    if (!e) return fail('Choose the employee from the list for every line filled in');
+    const who = fullName(e);
+    if (entries.some((x) => x.e.id === e.id)) return fail(`${who} is listed twice`);
+    const level = S(b[`unmaze_level_${i}`], 2);
+    const dates = { unmaze: S(b[`unmaze_given_${i}`], 10), dropbox: S(b[`dropbox_given_${i}`], 10), basecamp: S(b[`basecamp_given_${i}`], 10) };
+    if (level && !/^[1-6]$/.test(level)) return fail(`The Unmaze level is 1 to 6 (${who})`);
+    if (Object.values(dates).some((d) => d && !isDate(d))) return fail(`Choose dates from the calendar (${who})`);
+    if (dates.unmaze && !level) return fail(`Choose the Unmaze level (1 to 6) for ${who}`);
+    const wanted: Array<[System, string, string]> = [];
+    if (level) wanted.push(['unmaze', `Level ${level}`, dates.unmaze]);
+    if (dates.dropbox) wanted.push(['dropbox', 'Y', dates.dropbox]);
+    if (dates.basecamp) wanted.push(['basecamp', 'Y', dates.basecamp]);
+    if (!wanted.length) return fail(`Enter an Unmaze level, or the date access was given for Dropbox or Basecamp, for ${who}`);
+    entries.push({ e, wanted });
+  }
+  if (!entries.length) return fail('Choose at least one employee');
+  tx(() => {
+    for (const { e, wanted } of entries) for (const [system, value, date] of wanted) {
+      const row = rowFor(system, name), col = columnFor(system, e, fullName(e));
+      // a level saved again without a date keeps the date already recorded
+      const kept = date || (get<{ given: string | null }>('SELECT given FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col)?.given ?? '');
+      setCell(req, system, row, { id: col, employeeId: e.id }, value, kept);
+    }
+  });
+  back(req, res, `/ops/access?system=${entries[0].wanted[0][0]}`, `Access saved at ${name}: ${entries.map(({ e, wanted }) => `${fullName(e)} (${wanted.map(([s, v]) => (s === 'unmaze' ? `Unmaze ${v}` : SYSTEMS[s])).join(', ')})`).join('; ')}.`);
 });
 opsRouter.get('/ops/access/:id', view, (req, res) => {
   const r = get('SELECT * FROM ops_access_row WHERE id = ?', idParam(req));
   if (!r) return notFound(req, res);
   const system = systemOf(r.system);
-  const cols = all('SELECT k.id, k.person, v.value FROM ops_access_col k LEFT JOIN ops_access_cell v ON v.col_id = k.id AND v.row_id = ? WHERE k.system = ? ORDER BY k.sort, k.id', r.id, system);
+  const cols = all('SELECT k.id, k.person, v.value, v.given FROM ops_access_col k LEFT JOIN ops_access_cell v ON v.col_id = k.id AND v.row_id = ? WHERE k.system = ? ORDER BY k.sort, k.id', r.id, system);
   res.send(render(req, `${r.item}: ${SYSTEMS[system]} access`, html`<p><a href="/ops/access?system=${system}">← Access matrix</a></p>
-  <div class="card">${form(csrf(req), `/ops/access/${r.id}`, html`<div class="grid3">${cols.map((k) => choice(`c_${k.id}`, k.person, VALUES[system], k.value ?? ''))}</div>${button('Save', 'primary')}`)}</div>`, { classification: 'Confidential' }));
+  <div class="card">${form(csrf(req), `/ops/access/${r.id}`, html`<div class="accessgrid">${cols.map((k) => html`<fieldset><legend>${k.person}</legend>${choice(`c_${k.id}`, system === 'unmaze' ? 'Level' : 'Access', VALUES[system], k.value ?? '')}${input(`g_${k.id}`, 'Access given on', k.given ?? '', { type: 'date' })}</fieldset>`)}</div>${cols.length ? button('Save', 'primary') : html`<p class="muted">No access recorded yet. Use Record access on the matrix page.</p>`}`)}</div>`, { classification: 'Confidential' }));
 });
 opsRouter.post('/ops/access/:id', manage, (req, res) => {
   const r = get('SELECT * FROM ops_access_row WHERE id = ?', idParam(req));
@@ -306,14 +385,11 @@ opsRouter.post('/ops/access/:id', manage, (req, res) => {
   const b = body(req), system = systemOf(r.system);
   let changed = 0;
   tx(() => {
-    for (const k of all('SELECT k.*, v.value FROM ops_access_col k LEFT JOIN ops_access_cell v ON v.col_id = k.id AND v.row_id = ? WHERE k.system = ?', r.id, system)) {
+    for (const k of all('SELECT k.*, v.value, v.given FROM ops_access_col k LEFT JOIN ops_access_cell v ON v.col_id = k.id AND v.row_id = ? WHERE k.system = ?', r.id, system)) {
       const v = S(b[`c_${k.id}`], 20), old = String(k.value ?? '');
-      if (v === old || (v && v !== old && !VALUES[system].includes(v))) continue;
-      run('DELETE FROM ops_access_cell WHERE row_id = ? AND col_id = ?', r.id, k.id);
-      if (v) run('INSERT INTO ops_access_cell (row_id, col_id, value) VALUES (?,?,?)', r.id, k.id, v);
-      if (system === 'unmaze') syncStaffLevel(r.client_id, k.employee_id, v);
-      audit(req, 'ops.access_changed', 'ops_access_row', r.id, { system, column: k.id, from: old || null, to: v || null });
-      changed++;
+      if (v && v !== old && !VALUES[system].includes(v)) continue;
+      const typed = `g_${k.id}` in b ? S(b[`g_${k.id}`], 10) : String(k.given ?? '');
+      if (setCell(req, system, { id: r.id, clientId: r.client_id }, { id: k.id, employeeId: k.employee_id }, v, !typed || isDate(typed) ? typed : String(k.given ?? ''))) changed++;
     }
   });
   back(req, res, `/ops/access?system=${system}`, changed ? `${r.item}: ${changed} change(s) saved.` : 'Nothing changed.');

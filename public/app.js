@@ -99,6 +99,28 @@ document.addEventListener('submit', function (e) {
     });
   });
 })();
+// Repeating blocks in a form (one per employee on the access matrix): "Add" copies the last block, empties it and gives
+// its fields the next number. Removing a block leaves a gap in the numbers, which the server skips.
+(function () {
+  var add = document.querySelector('[data-add-row]'); if (!add) return;
+  var form = add.form, count = form.elements.rows, max = Number(add.dataset.max);
+  function renumber() {
+    var blocks = form.querySelectorAll('[data-row]');
+    blocks.forEach(function (b, i) { b.querySelector('[data-row-no]').textContent = i + 1; b.querySelector('[data-remove-row]').hidden = blocks.length === 1; });
+  }
+  add.addEventListener('click', function () {
+    var next = Number(count.value); if (next >= max) return;
+    var blocks = form.querySelectorAll('[data-row]'), last = blocks[blocks.length - 1], copy = last.cloneNode(true);
+    copy.querySelectorAll('[name]').forEach(function (f) { f.name = f.name.replace(/_\d+$/, '_' + next); if (f.tagName === 'SELECT') f.selectedIndex = 0; else f.value = ''; });
+    last.insertAdjacentElement('afterend', copy); count.value = next + 1; renumber();
+    copy.querySelector('select').focus();
+  });
+  form.addEventListener('click', function (e) {
+    var button = e.target.closest && e.target.closest('[data-remove-row]'); if (!button) return;
+    if (form.querySelectorAll('[data-row]').length > 1) { button.closest('[data-row]').remove(); renumber(); }
+  });
+  renumber();
+})();
 // "Tick all" at the head of a column of checkboxes (access to remove on the client exit form).
 document.addEventListener('change', function (e) {
   var all = e.target.getAttribute && e.target.getAttribute('data-tick-all'); if (!all || !e.target.form) return;

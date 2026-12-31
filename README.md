@@ -132,7 +132,7 @@ HR ▸ *HR record checklist* shows the same mapping with live record counts.
 
 The app has two entry tabs: **Human Resources (HR)** and **Client Operations (OPS)**. OPS is open to managers and HR only and holds
 the weekly meeting tracker (one client at a time in tabs, stored week by week), the client master (with MSME details), the client onboarding
-checklist, clients & staffing, access matrices (Unmaze App, Basecamp, Dropbox), MFA status, the client exit form, and an overview that flags
+checklist, clients & staffing, access matrices (Unmaze App, Basecamp, Dropbox, with the date each access was given; recorded by picking the client and employee), MFA status, the client exit form, and an overview that flags
 access still held on exited clients or by leavers. The employee directory and the client master can be opened from both tabs.
 
 **Client master** holds, per client: name, Unmaze URL, partner in charge, team, delivery head (filled in from the team), project lead,

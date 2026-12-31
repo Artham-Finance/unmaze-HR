@@ -1447,6 +1447,41 @@ describe('Client operations (OPS) tab', () => {
     const lv = await login('lakshmi.venkat'); assert.equal((await lv.get('/ops/team-weekly')).status, 403); assert.equal((await lv.get('/ops/team-weekly/print')).status, 403);
   });
 
+  it('records access from a client drop-down, with the level and the date each access was given', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test');
+    const sneha = get<any>('SELECT id FROM employees WHERE email = ?', EMAIL('sneha.pillai'))!.id;
+    const cell = (system: string) => get<any>('SELECT v.value, v.given FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id JOIN ops_access_col k ON k.id = v.col_id WHERE r.system = ? AND r.client_id = ? AND k.employee_id = ?', system, acme, sneha);
+    const page = (await hr.get('/ops/access')).text;
+    assert.match(page, /<h2>Record access<\/h2>[\s\S]*<select name="client"[\s\S]*>Acme Test<\/option>[\s\S]*name="employee_id_0"[\s\S]*name="unmaze_given_0"[\s\S]*name="dropbox_given_0"[\s\S]*name="basecamp_given_0"[\s\S]*name="unmaze_level_0"[\s\S]*Level 6[\s\S]*data-add-row/, 'the three dates come first, the level after them');
+    const base: Record<string, string> = { client: 'Acme Test', rows: '1', employee_id_0: String(sneha) };
+    const send = (extra: Record<string, string>) => hr.post('/ops/access/record', { ...base, ...extra });
+    const say = async (extra: Record<string, string>) => { const r = await send(extra); return r.loc ? (await hr.follow(r)).text : r.text; };
+    assert.match(await say({}), /Enter an Unmaze level/);
+    assert.match(await say({ unmaze_given_0: '2027-01-04' }), /Choose the Unmaze level/);
+    assert.match(await say({ unmaze_level_0: '9' }), /level is 1 to 6/);
+    assert.match(await say({ client: 'Nobody Ltd', unmaze_level_0: '2' }), /Choose a client from the list/);
+    const rohan = get<any>('SELECT id FROM employees WHERE email = ?', EMAIL('rohan.mehta'))!.id;
+    const twice = await say({ rows: '2', unmaze_level_0: '3', employee_id_1: String(sneha), unmaze_level_1: '2' });
+    assert.match(twice, /listed twice/);
+    const kept = await send({ rows: '2', unmaze_level_0: '3', dropbox_given_0: '2027-01-05', employee_id_1: String(rohan) });
+    assert.equal(kept.status, 422); assert.match(kept.text, /for Rohan[\s\S]*Nothing was saved|Enter an Unmaze level[\s\S]*Rohan/);
+    assert.match(kept.text, /name="dropbox_given_0" type="date" value="2027-01-05"/, 'what was typed is still there'); assert.match(kept.text, /name="employee_id_1"/);
+    assert.equal(cell('unmaze'), undefined, 'one bad line saves nothing');
+    const two = await say({ rows: '3', unmaze_level_0: '3', unmaze_given_0: '2027-01-04', dropbox_given_0: '2027-01-05', employee_id_2: String(rohan), basecamp_given_2: '2027-01-06' });
+    assert.match(two, /Access saved at Acme Test: .*\(Unmaze Level 3, Dropbox\); .*\(Basecamp\)\./);
+    assert.equal(get<any>("SELECT COUNT(*) n FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id WHERE r.system = 'basecamp' AND r.client_id = ? AND v.given = '2027-01-06'", acme)!.n, 1);
+    assert.deepEqual({ ...cell('unmaze') }, { value: 'Level 3', given: '2027-01-04' }); assert.deepEqual({ ...cell('dropbox') }, { value: 'Y', given: '2027-01-05' });
+    assert.equal(get<any>('SELECT access_level FROM client_staff WHERE client_id = ? AND employee_id = ?', acme, sneha)!.access_level, 3, 'staffing kept in step');
+    await say({ unmaze_level_0: '4' });
+    assert.deepEqual({ ...cell('unmaze') }, { value: 'Level 4', given: '2027-01-04' }, 'a new level keeps the recorded date');
+    assert.match((await hr.get('/ops/access')).text, /Level 4<\/span><small class="given">04 Jan 2027<\/small>/);
+    const at = get<any>("SELECT r.id rid, k.id cid FROM ops_access_row r JOIN ops_access_cell v ON v.row_id = r.id JOIN ops_access_col k ON k.id = v.col_id WHERE r.system = 'dropbox' AND r.client_id = ? AND k.employee_id = ?", acme, sneha)!;
+    assert.match((await hr.get(`/ops/access/${at.rid}`)).text, new RegExp(`name="g_${at.cid}"[^>]*value="2027-01-05"`));
+    await hr.post(`/ops/access/${at.rid}`, { [`c_${at.cid}`]: 'N', [`g_${at.cid}`]: '2027-01-05' });
+    assert.deepEqual({ ...cell('dropbox') }, { value: 'N', given: null }, 'removed access keeps no date');
+    assert.equal((await (await login('rohan.mehta')).post('/ops/access/record', { ...base, unmaze_level_0: '1' })).status, 403);
+  });
+
   it('saves edits, keeps the staffing level in step and audits without free text', async () => {
     const hr = await login('priya.raman'); const acme = clientId('Acme Test');
     await hr.get(`/ops/weekly/${acme}`);

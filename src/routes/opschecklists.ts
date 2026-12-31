@@ -92,7 +92,7 @@ export function accessLeft(c: { id: number; name: string }): Grant[] {
 /** Records the removal of one person's access to the client everywhere this app holds it. */
 function removeGrant(req: Request, c: ClientRow, g: Grant) {
   for (const [row, col] of g.cells) {
-    run('UPDATE ops_access_cell SET value = ? WHERE row_id = ? AND col_id = ?', g.system === 'unmaze' ? '-' : 'N', row, col);
+    run('UPDATE ops_access_cell SET value = ?, given = NULL WHERE row_id = ? AND col_id = ?', g.system === 'unmaze' ? '-' : 'N', row, col);
   }
   const mine = g.employeeId ? 'employee_id = ?' : 'employee_id IS NULL AND LOWER(resource) = LOWER(?)';
   const who = g.employeeId ?? g.person;
