@@ -17,7 +17,7 @@ import { today, iso } from '../clock.ts';
 import { safeCell, asDate, rawOf, textOf, parseDate, type Cellv } from '../xlsxutil.ts';
 import { validateUpload } from '../uploads.ts';
 import { bgvRef } from './bgv.ts';
-import { SETUP, STATUS_LABEL, SHEET_TO_TASK, sheetState, linkedCase, itemTask, matchTask, looksSecret, dateLabelOf, defaultOf, clientNames, directoryEmails, splitList, type SheetStatus } from './setupsheets.ts';
+import { SETUP, STATUS_LABEL, SHEET_TO_TASK, sheetState, linkedCase, itemTask, matchTask, looksSecret, dateLabelOf, defaultOf, directoryEmails, fromOps, opsAccess, accessText, type SheetStatus } from './setupsheets.ts';
 
 export const setupBulkRouter = Router();
 const MAX_ROWS = 1000, MAX_FILE = 5 * 1024 * 1024, TTL_MS = 30 * 60 * 1000;
@@ -30,7 +30,9 @@ const COLS: Col[] = ITEMS.flatMap((d) => [{ item: d, kind: 'status' as const, he
   { item: d, kind: 'date' as const, header: `${d.label} – ${dateLabelOf(d)}` }, ...d.fields.filter((f) => f.key !== 'request_date').map((f) => fieldCol(d, f))]);
 const norm = (h: string) => h.replace(/[–—-]+/g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
 const COL_BY_HEADER = new Map(COLS.map((c) => [norm(c.header), c]));
-const REF_HEADERS = ['employee code', 'name (reference)', 'joining date (reference)', 'bgv status (reference only)'];
+/** Client access comes from Client Operations: a column in the download to read, never taken back by an upload. */
+const accessHeader = (d: Item) => `${d.label} – Client access (from Client Operations, reference only)`;
+const REF_HEADERS = ['employee code', 'name (reference)', 'joining date (reference)', 'bgv status (reference only)', ...ITEMS.filter((d) => fromOps(d.key)).map((d) => norm(accessHeader(d)))];
 const HEAD_FILL = ['FF115E4D', 'FF1D6F8F'];
 const ST_LIST = '"Not recorded,Pending,Done,Not applicable"';
 const STATUS_ORDER: SheetStatus[] = ['done', 'pending', 'not_applicable', 'not_recorded'];
@@ -41,31 +43,32 @@ async function workbookFor(req: any, only?: string): Promise<Buffer> {
   const items = ITEMS.filter((d) => !only || d.key === only); const cols = COLS.filter((c) => items.includes(c.item));
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Set-up', { views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }] });
   const lead = ['Employee code', 'Name (reference)', 'Joining date (reference)', 'BGV status (reference only)'];
-  ws.columns = [...lead.map((h, i) => ({ header: h, width: [14, 26, 16, 20][i] })), ...cols.map((c) => ({ header: c.header, width: c.kind === 'status' ? 16 : c.kind === 'date' || c.field!.kind === 'date' ? 18 : c.field!.kind === 'area' || c.field!.kind === 'clients' ? 34 : c.field!.kind === 'select' ? 18 : 28 }))];
+  const refs = items.filter((d) => fromOps(d.key));
+  ws.columns = [...lead.map((h, i) => ({ header: h, width: [14, 26, 16, 20][i] })), ...cols.map((c) => ({ header: c.header, width: c.kind === 'status' ? 16 : c.kind === 'date' || c.field!.kind === 'date' ? 18 : c.field!.kind === 'area' ? 34 : c.field!.kind === 'select' ? 18 : 28 })), ...refs.map((d) => ({ header: accessHeader(d), width: 60 }))];
   const head = ws.getRow(1); head.alignment = { wrapText: true, vertical: 'middle' }; head.height = 36;
-  head.eachCell((cell, i) => { const idx = i <= lead.length ? -1 : items.indexOf(cols[i - lead.length - 1].item); cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: idx < 0 ? 'FF6B7280' : HEAD_FILL[idx % 2] } }; });
+  head.eachCell((cell, i) => { const idx = i <= lead.length || i > lead.length + cols.length ? -1 : items.indexOf(cols[i - lead.length - 1].item); cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: idx < 0 ? 'FF6B7280' : HEAD_FILL[idx % 2] } }; });
   const tally = new Map<string, Record<SheetStatus, number>>(items.map((d) => [d.key, { done: 0, pending: 0, not_applicable: 0, not_recorded: 0 }]));
   for (const e of people) {
     const states = new Map(items.map((d) => [d.key, sheetState(e.id, d.key)])); for (const d of items) tally.get(d.key)![states.get(d.key)!.status]++;
     ws.addRow([safeCell(e.code), safeCell(fullName(e)), e.join_date ? asDate(e.join_date) : null, bgvRef(e.id),
       ...cols.map((c) => { const s = states.get(c.item.key)!;
         if (c.kind === 'status') return STATUS_LABEL[s.status]; if (c.kind === 'date') return s.status === 'done' && s.done_on ? asDate(s.done_on) : null;
-        const v = s.data[c.field!.key] || defaultOf(c.field!, e); return c.field!.kind === 'date' ? (v ? asDate(v) : null) : safeCell(v); })]);
+        const v = s.data[c.field!.key] || defaultOf(c.field!, e); return c.field!.kind === 'date' ? (v ? asDate(v) : null) : safeCell(v); }),
+      ...refs.map((d) => safeCell(opsAccess(e.id, d.key).map(accessText).join('; ')))]);
   }
   const last = Math.max(people.length + 1, 2); ws.getColumn(3).numFmt = 'dd-mmm-yyyy';
-  // the drop-down lists: clients from the client master, email addresses from the employee directory
-  const names = clientNames(); const emails = directoryEmails(); const lists = wb.addWorksheet('Lists'); lists.columns = [{ header: 'Clients (client master)', width: 36 }, { header: 'Email addresses (employee directory)', width: 36 }];
-  lists.getRow(1).font = { bold: true }; for (let i = 0; i < Math.max(names.length, emails.length); i++) lists.addRow([names[i] ? safeCell(names[i]) : null, emails[i] ? safeCell(emails[i]) : null]);
+  // the drop-down list: email addresses from the employee directory
+  const emails = directoryEmails(); const lists = wb.addWorksheet('Lists'); lists.columns = [{ header: 'Email addresses (employee directory)', width: 36 }];
+  lists.getRow(1).font = { bold: true }; for (const m of emails) lists.addRow([safeCell(m)]);
   const listRef = (col: string, n: number) => `Lists!$${col}$2:$${col}$${Math.max(n + 1, 2)}`;
   const isDateCol = (c: Col) => c.kind === 'date' || c.field?.kind === 'date';
   cols.forEach((c, i) => { const ci = lead.length + 1 + i; if (isDateCol(c)) ws.getColumn(ci).numFmt = 'dd-mmm-yyyy';
     for (let r = 2; r <= people.length + 1; r++) { const cell = ws.getCell(r, ci);
       if (c.kind === 'status') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [ST_LIST], showErrorMessage: true, errorTitle: 'Status', error: 'Choose Not recorded, Pending, Done or Not applicable.' };
       else if (isDateCol(c)) cell.dataValidation = { type: 'date', operator: 'greaterThan', allowBlank: true, formulae: [new Date(Date.UTC(2000, 0, 1))], showErrorMessage: true, errorTitle: 'Date', error: 'Enter a real date such as 05-Jan-2026.' };
-      else if (c.field!.kind === 'email') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [listRef('B', emails.length)], showErrorMessage: true, errorTitle: c.field!.label, error: 'Choose an address from the employee directory.' };
-      else if (c.field!.kind === 'clients') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [listRef('A', names.length)], showErrorMessage: false }; // several names may be typed, separated by ;
+      else if (c.field!.kind === 'email') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [listRef('A', emails.length)], showErrorMessage: true, errorTitle: c.field!.label, error: 'Choose an address from the employee directory.' };
       else if (c.field!.kind === 'select') cell.dataValidation = { type: 'list', allowBlank: true, formulae: [`"${c.field!.options!.join(',')}"`], showErrorMessage: true, errorTitle: c.field!.label, error: `Choose one of: ${c.field!.options!.join(', ')}.` }; } });
-  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: lead.length + cols.length } };
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: lead.length + cols.length + refs.length } };
   // summary: live formulas over the Set-up sheet (the cached results are what the formulas give today)
   const sm = wb.addWorksheet('Summary'); sm.columns = [{ width: 24 }, { width: 12 }, { width: 12 }, { width: 16 }, { width: 14 }, { width: 10 }];
   sm.addRow(['Item', 'Done', 'Pending', 'Not applicable', 'Not recorded', 'Total']).font = { bold: true };
@@ -81,7 +84,7 @@ async function workbookFor(req: any, only?: string): Promise<Buffer> {
     ['Reference columns', 'Employee code, Name, Joining date and BGV status are for reference. The code is how a row is matched; the others are ignored on upload. BGV is never changed by an upload and no BGV content is in this file.'],
     ['Status values', 'Not recorded, Pending, Done, Not applicable. A saved sheet cannot be set back to Not recorded (choose Pending or Not applicable).'],
     ['Date access given / Configuration date', 'A real Excel date or text such as 05-Jan-2026 (also 2026-01-05). Only with status Done. It cannot be in the future or before the joining date. Done needs a date, unless you tick the option on the upload page to record it as "not recorded".'], ['Email request date', 'A real date, not in the future.'],
-    ['Clients, projects, folders', 'Names from the client master (see the Lists sheet). Pick one from the drop-down, or type several separated by a semicolon (;).'], ['Email and account columns', "Start as the person's work email from the employee directory. Unchanged, they do not create a sheet by themselves."], ['Blank cells', "A blank cell leaves the saved value as it is. To clear a detail, edit it on the person's sheet page."],
+    ['Client access', 'Which clients a person can reach in the Unmaze app, Basecamp and Dropbox is recorded under Client Operations, Access matrix. The last columns show it for reference; changes there are ignored on upload.'], ['Email and account columns', "Start as the person's work email from the employee directory. Unchanged, they do not create a sheet by themselves."], ['Blank cells', "A blank cell leaves the saved value as it is. To clear a detail, edit it on the person's sheet page."],
     ['Never put here', 'Passwords, one-time codes or PINs. Cells that look like one are refused and named in the preview.'],
     ['Text cells', 'Text is limited to the length allowed on each sheet page. Cells with formulas are refused: type the value instead. Do not rename the header row or move column A.'],
     ['Uploading', 'HR only, under Onboarding & tasks, Upload Excel. You see a preview of every change and every skipped cell first; nothing is saved until you confirm. A database backup is taken before saving.'],
@@ -146,8 +149,6 @@ function check(rows: Row[], blankDateOk: boolean): Checked {
         const had = cur.data[f.key] ?? '';
         if (f.kind !== 'date' && looksSecret(f.key, t)) probs.push(`${c.header}: looks like a password or a one-time code. Never record those; this cell was refused`);
         else if (f.kind === 'date') { const x = cell(c).v; const dt = parseDate(x instanceof Date || typeof x === 'number' ? x : t); if (!dt) probs.push(`${c.header}: "${t.slice(0, 30)}" is not a valid date (use a date or dd-mmm-yyyy)`); else if (dt > today()) probs.push(`${c.header}: ${fmtDate(dt)} is in the future`); else v = dt; }
-        else if (f.kind === 'clients') { const known = new Map([...clientNames(), ...splitList(had)].map((n) => [n.toLowerCase(), n])); const want = splitList(t); const bad = want.filter((x) => !known.has(x.toLowerCase()));
-          if (bad.length) probs.push(`${c.header}: "${bad[0].slice(0, 40)}" is not in the client master`); else v = [...new Set(want.map((x) => known.get(x.toLowerCase())!))].join('; '); }
         else if (f.kind === 'email') { const x = t === had ? had : directoryEmails().find((m) => m.toLowerCase() === t.toLowerCase()); if (!x) probs.push(`${c.header}: "${t.slice(0, 40)}" is not an address in the employee directory`); else v = x; }
         else if (f.kind === 'select') { const o = f.options!.find((x) => x.toLowerCase() === t.toLowerCase()); if (!o) probs.push(`${c.header}: "${t.slice(0, 30)}" is not one of ${f.options!.join(', ')}`); else v = o; }
         else if (t.length > (f.max ?? 300)) probs.push(`${c.header}: ${t.length} characters; the limit is ${f.max ?? 300}`);

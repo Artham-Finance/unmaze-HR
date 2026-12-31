@@ -85,20 +85,6 @@ document.addEventListener('submit', function (e) {
     team.addEventListener('change', function () { var o = team.options[team.selectedIndex]; out.value = (o && o.getAttribute('data-head')) || ''; });
   });
 })();
-// Pick-several lists (clients on the joining set-up sheets): the closed box shows what is ticked, and the search box narrows the list.
-(function () {
-  document.querySelectorAll('[data-multi]').forEach(function (box) {
-    var out = box.querySelector('[data-multi-summary]'); var search = box.querySelector('[data-multi-search]');
-    box.addEventListener('change', function () {
-      var on = Array.prototype.map.call(box.querySelectorAll('input[type="checkbox"]:checked'), function (i) { return i.value; });
-      out.textContent = on.length ? on.join('; ') : 'Pick from the client master';
-    });
-    if (search) search.addEventListener('input', function () {
-      var q = search.value.trim().toLowerCase();
-      box.querySelectorAll('label.chk').forEach(function (l) { l.hidden = l.textContent.toLowerCase().indexOf(q) === -1; });
-    });
-  });
-})();
 // Choosing from a picker form (the client on the access matrix) shows the result straight away.
 document.addEventListener('change', function (e) {
   var f = e.target.form; if (f && f.hasAttribute('data-auto-submit') && e.target.tagName === 'SELECT' && e.target.value) f.submit();

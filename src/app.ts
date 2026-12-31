@@ -25,6 +25,7 @@ import { skillsRouter } from './routes/skills.ts';
 import { ismsRouter } from './routes/isms.ts';
 import { teamMeetingRouter } from './routes/teammeeting.ts';
 import { opsRouter } from './routes/ops.ts';
+import { accessBulkRouter } from './routes/accessbulk.ts';
 import { opsClientsRouter } from './routes/opsclients.ts';
 import { opsChecklistRouter } from './routes/opschecklists.ts';
 import { ismsOpsRouter } from './routes/isms-ops.ts';
@@ -74,6 +75,7 @@ export function buildApp() {
   app.use(opsClientsRouter);
   app.use(opsChecklistRouter);
   app.use(teamMeetingRouter);
+  app.use(accessBulkRouter); // /ops/access/import before the /ops/access/:id routes
   app.use(opsRouter);
   app.use(ismsRouter);
   app.use(ismsOpsRouter);

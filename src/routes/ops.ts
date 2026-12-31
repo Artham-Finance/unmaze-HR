@@ -10,19 +10,20 @@ import { today, isDate, iso, addDays, dow } from '../clock.ts';
 import { norm, syncStaffLevel, matchPerson } from '../opsimport.ts';
 import { clientRoles } from './opsclients.ts';
 import { PRINTER } from './opschecklists.ts';
+import { can } from '../rbac.ts';
 import { config } from '../config.ts';
 
 export const opsRouter = Router();
 const view = needPerm('ops.view'), manage = needPerm('ops.manage');
 const C = { classification: 'Confidential', wide: true } as const;
 const MFA_VALUES = ['Enabled', 'Pending', 'Query'];
-const SYSTEMS = { unmaze: 'Unmaze App', basecamp: 'Basecamp', dropbox: 'Dropbox' } as const;
-type System = keyof typeof SYSTEMS;
+export const SYSTEMS = { unmaze: 'Unmaze App', basecamp: 'Basecamp', dropbox: 'Dropbox' } as const;
+export type System = keyof typeof SYSTEMS;
 const VALUES: Record<System, string[]> = { unmaze: ['Level 6', 'Level 5', 'Level 4', 'Level 3', 'Level 2', 'Level 1', '-'], basecamp: ['Y', 'N'], dropbox: ['Y', 'N'] };
 
 const fields = (kind: string) => all<{ key: string; grp: string; label: string }>('SELECT key, grp, label FROM ops_fields WHERE kind = ? ORDER BY sort', kind);
 const csrf = (req: Request) => req.sess!.csrf;
-const hasAccess = (v: string) => v === 'Y' || /^level/i.test(v);
+export const hasAccess = (v: string) => v === 'Y' || /^level/i.test(v);
 /** A stored value stays selectable even when it is not in the standard list. */
 const choice = (name: string, label: string, list: string[], value: string) => select(name, label, opts(value && !list.includes(value) ? [...list, value] : list), value, { blank: '—' });
 export const monday = (d: unknown) => { const s = typeof d === 'string' && isDate(d) ? d : today(); return addDays(s, -((dow(s) + 6) % 7)); };
@@ -270,7 +271,7 @@ const MAX_PEOPLE = 50;
 const PERSON_FIELDS = ['employee_id', 'unmaze_given', 'dropbox_given', 'basecamp_given', 'unmaze_level'] as const;
 type Emp = { id: number; code?: string; first_name: string; last_name: string };
 /** Everything the record form can be opened for: the client master's clients, then matrix rows that are not clients. */
-const accessChoices = () => {
+export const accessChoices = () => {
   const names = activeClients().map((c) => String(c.name)).sort((a, b) => a.localeCompare(b));
   return [...names, ...projects().filter((p) => !names.some((n) => n.toLowerCase() === p.toLowerCase()))];
 };
@@ -283,7 +284,7 @@ function personFor(short: string, emps: Emp[]): Emp | null {
   return only((f) => f.startsWith(want)) ?? only((f) => f.endsWith(want));
 }
 /** The people named for a client in the client master, then anyone else with access dates already recorded for it. */
-function peopleFor(name: string) {
+export function peopleFor(name: string) {
   const emps = activeEmployees() as unknown as Emp[];
   const found = new Map<number, { e: Emp; roles: string[] }>(), unknown: string[] = [];
   const add = (e: Emp, role: string) => { const p = found.get(e.id) ?? { e, roles: [] }; if (!p.roles.includes(role)) p.roles.push(role); found.set(e.id, p); };
@@ -340,6 +341,8 @@ function accessPage(req: Request, system: System, typed: Record<string, unknown>
       <div class="level">${select(`unmaze_level_${l.i}`, 'Unmaze level', ['1', '2', '3', '4', '5', '6'].map((x) => [x, `Level ${x}`] as [string, string]), l.v.unmaze_level ?? '', { blank: '—' })}</div></div></fieldset>`;
   const here = chosen ? `&client=${encodeURIComponent(chosen)}` : '';
   return render(req, 'Access matrix', html`
+  ${can(req.user, 'ops.manage') ? html`<div class="card"><h2>Everyone at once</h2><p class="muted small">Download the current access of every employee in Excel, fill it in, and upload it back.</p>
+    <p><a class="btn" href="/ops/access.xlsx">Download template / current data (Excel)</a> <a class="btn" href="/ops/access/import">Upload Excel</a></p></div>` : ''}
   <div class="card"><h2>Record access</h2>
     <form method="get" action="/ops/access" class="filters accessclient" data-auto-submit><input type="hidden" name="system" value="${system}">${select('client', 'Client', opts(choices), chosen, { blank: '—', required: true })}<button class="btn" type="submit">Show employees</button></form>
     ${!chosen ? html`<p class="muted">Choose a client to see the people named for it in the client master.</p>` : form(csrf(req), '/ops/access/record', html`<input type="hidden" name="client" value="${chosen}"><input type="hidden" name="rows" value="${count}">
@@ -365,7 +368,7 @@ opsRouter.post('/ops/access/row', manage, (req, res) => {
   audit(req, 'ops.access_row_added', 'ops_access_row', id, { system }); back(req, res, `/ops/access/${id}`, 'Row added. Set who has access.');
 });
 /** Finds, or adds, the matrix row for a client or project in one system. */
-function rowFor(system: System, name: string) {
+export function rowFor(system: System, name: string) {
   const c = get<{ id: number; team: string | null }>('SELECT id, team FROM clients WHERE name = ? COLLATE NOCASE', name);
   const ex = (c && get<{ id: number; client_id: number | null }>('SELECT id, client_id FROM ops_access_row WHERE system = ? AND client_id = ?', system, c.id))
     || get<{ id: number; client_id: number | null }>('SELECT id, client_id FROM ops_access_row WHERE system = ? AND item = ? COLLATE NOCASE', system, name);
@@ -375,7 +378,7 @@ function rowFor(system: System, name: string) {
   return { id, clientId: c?.id ?? null };
 }
 /** Finds, or adds, the matrix column for an employee in one system. A column imported under the same name is taken to be theirs. */
-function columnFor(system: System, e: { id: number; code?: string }, name: string): number {
+export function columnFor(system: System, e: { id: number; code?: string }, name: string): number {
   const ex = get<{ id: number; employee_id: number | null }>('SELECT id, employee_id FROM ops_access_col WHERE system = ? AND employee_id = ?', system, e.id)
     ?? get<{ id: number; employee_id: number | null }>('SELECT id, employee_id FROM ops_access_col WHERE system = ? AND person = ? AND employee_id IS NULL', system, name);
   if (ex) { if (!ex.employee_id) run('UPDATE ops_access_col SET employee_id = ? WHERE id = ?', e.id, ex.id); return ex.id; }
@@ -383,14 +386,14 @@ function columnFor(system: System, e: { id: number; code?: string }, name: strin
   return run('INSERT INTO ops_access_col (system, person, employee_id, sort) VALUES (?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM ops_access_col WHERE system = ?))', system, person, e.id, system).id;
 }
 /** Writes one cell with the date the access was given, and audits it. Returns false when nothing changed. */
-function setCell(req: Request, system: System, row: { id: number; clientId: number | null }, col: { id: number; employeeId: number | null }, value: string, given: string): boolean {
+export function setCell(req: Request, system: System, row: { id: number; clientId: number | null }, col: { id: number; employeeId: number | null }, value: string, given: string, source?: 'excel_upload'): boolean {
   const old = get<{ value: string; given: string | null }>('SELECT value, given FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col.id);
   const date = hasAccess(value) ? given || null : null;
   if ((old?.value ?? '') === value && (old?.given ?? null) === date) return false;
   run('DELETE FROM ops_access_cell WHERE row_id = ? AND col_id = ?', row.id, col.id);
   if (value) run('INSERT INTO ops_access_cell (row_id, col_id, value, given) VALUES (?,?,?,?)', row.id, col.id, value, date);
   if (system === 'unmaze') syncStaffLevel(row.clientId, col.employeeId, value);
-  audit(req, 'ops.access_changed', 'ops_access_row', row.id, { system, column: col.id, from: old?.value ?? null, to: value || null, given: date });
+  audit(req, 'ops.access_changed', 'ops_access_row', row.id, { system, column: col.id, from: old?.value ?? null, to: value || null, given: date, ...(source ? { source } : {}) });
   return true;
 }
 opsRouter.post('/ops/access/record', manage, (req, res) => {

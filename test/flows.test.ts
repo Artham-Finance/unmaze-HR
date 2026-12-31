@@ -912,7 +912,7 @@ describe('Onboarding: joining set-up group and per-employee input sheets', () =>
     const log = JSON.stringify(actions('setup.sheet_saved')); assert.match(log, /fields_changed/); assert.ok(!log.includes(nc.email) && !log.includes('REMARKSET'), 'field values are not in the audit log');
     // the other four items work the same, independently
     for (const k of ['unmaze', 'basecamp', 'dropbox', 'system']) { const r = await hr.get(`/onboarding/sheets/${k}/${nc.id}`); assert.equal(r.status, 200, k); }
-    await hr.post(`/onboarding/sheets/basecamp/${nc.id}`, { status: 'done', f_projects: 'Not a real client', f_account: 'a@example.invalid' }); assert.equal(JSON.parse(sheet(nc.id, 'basecamp').data).projects, '', 'a client that is not in the client master is dropped'); assert.equal(sheet(nc.id, 'dropbox'), undefined);
+    await hr.post(`/onboarding/sheets/basecamp/${nc.id}`, { status: 'done', f_projects: 'Not a real client', f_account: 'a@example.invalid' }); assert.equal(JSON.parse(sheet(nc.id, 'basecamp').data).projects, undefined, 'clients are not typed on the sheet; a posted value is ignored'); assert.equal(sheet(nc.id, 'dropbox'), undefined);
   });
   it('who can see and edit: employee, manager and assignee view, only HR edits, colleagues refused', async () => {
     const own = await login('rohan.mehta'); const mgr = await login('anand.krishnan'); const peer = await login('sneha.pillai'); const rid = id('rohan.mehta'); const url = `/onboarding/sheets/dropbox/${rid}`;
@@ -996,15 +996,32 @@ describe('Onboarding: joining set-up group and per-employee input sheets', () =>
 describe('Joining set-up fields and the printed BGV report', () => {
   const sheet = (e: number, k: string) => get<any>('SELECT * FROM employee_setup WHERE employee_id = ? AND item = ?', e, k);
   const person = async (email: string) => { const { createEmployee } = await import('../src/lib.ts'); const made = createEmployee({ first_name: 'Report', last_name: email.split('.')[0], email, designation: 'Consultant', department: 'Test', location: 'Chennai', employment_type: 'Full-time', join_date: addDays(today(), -30), manager_id: null, role: 'employee' } as any, { id: null, label: 'test' } as any); return get<any>('SELECT * FROM employees WHERE id = ?', made.id)!; };
-  it('request date, level, clients from the client master and the pre-filled work email', async () => {
+  it('request date and the pre-filled work email; all client access comes from Client Operations and is not typed on the sheet', async () => {
     const hr = await login('priya.raman'); const e = await person('fields.check@urbanhabitat.test'); const url = `/onboarding/sheets/unmaze/${e.id}`;
     run("INSERT OR IGNORE INTO clients (name, status) VALUES ('Acme Sheet Client', 'Existing'), ('Beta Sheet Client', 'New'), ('Gone Sheet Client', 'Exit')");
-    const pg = (await hr.get(url)).text; assert.ok(pg.includes(`value="${e.email}"`), 'the account starts as the work email'); assert.ok(pg.includes('Acme Sheet Client') && !pg.includes('Gone Sheet Client'), 'exited clients are not offered'); assert.match(pg, /Email request date/); assert.match(pg, /Level 6/); assert.match(pg, /Employee code/); assert.match(pg, /BGV status/);
+    let pg = (await hr.get(url)).text; assert.ok(pg.includes(`value="${e.email}"`), 'the account starts as the work email'); assert.match(pg, /Email request date/); assert.match(pg, /Employee code/); assert.match(pg, /BGV status/);
+    assert.match(pg, /No client access recorded in Client Operations/); assert.ok(!pg.includes('name="f_role"') && !pg.includes('name="f_scope"'), 'level and clients are not typed on the sheet');
     await hr.post(url, { status: '', f_account: e.email }); assert.equal(sheet(e.id, 'unmaze'), undefined, 'saving an untouched sheet records nothing');
     assert.match((await hr.follow(await hr.post(url, { status: 'pending', f_request_date: addDays(today(), 2) }))).text, /not in the future/); assert.equal(sheet(e.id, 'unmaze'), undefined);
-    await hr.post(url, { status: 'pending', f_request_date: addDays(today(), -3), f_account: e.email, f_role: 'Level 3', f_scope: ['Acme Sheet Client', 'Beta Sheet Client', 'Gone Sheet Client'] });
-    const d = JSON.parse(sheet(e.id, 'unmaze').data); assert.deepEqual([d.request_date, d.role, d.scope], [addDays(today(), -3), 'Level 3', 'Acme Sheet Client; Beta Sheet Client']);
-    await hr.post(`/onboarding/sheets/dropbox/${e.id}`, { status: 'pending', f_permission: 'Restricted', f_folders: 'Acme Sheet Client' }); assert.equal(JSON.parse(sheet(e.id, 'dropbox').data).folders, 'Acme Sheet Client');
+    await hr.post(url, { status: 'pending', f_request_date: addDays(today(), -3), f_account: e.email });
+    assert.equal(JSON.parse(sheet(e.id, 'unmaze').data).request_date, addDays(today(), -3));
+    // what Client Operations records
+    const give = (system: string, client: string, value: string, given: string | null) => {
+      run('INSERT OR IGNORE INTO ops_access_col (system, person, employee_id, sort) VALUES (?,?,?,900)', system, 'Fields Check', e.id);
+      run('INSERT OR IGNORE INTO ops_access_row (system, item, client_id, sort) VALUES (?,?,(SELECT id FROM clients WHERE name = ?),900)', system, client, client);
+      run('INSERT OR REPLACE INTO ops_access_cell (row_id, col_id, value, given) VALUES ((SELECT id FROM ops_access_row WHERE system = ? AND item = ?), (SELECT id FROM ops_access_col WHERE system = ? AND employee_id = ?), ?, ?)', system, client, system, e.id, value, given);
+    };
+    give('unmaze', 'Acme Sheet Client', 'Level 3', addDays(today(), -2)); give('unmaze', 'Beta Sheet Client', 'Level 5', null); give('unmaze', 'Gone Sheet Client', 'Level 1', null);
+    give('basecamp', 'Acme Sheet Client', 'Y', addDays(today(), -1)); give('basecamp', 'Beta Sheet Client', 'N', null); give('dropbox', 'Beta Sheet Client', 'Y', null);
+    pg = (await hr.get(url)).text; for (const re of [/Acme Sheet Client<\/a>/, /Beta Sheet Client<\/a>/, /Gone Sheet Client <span class="badge bad">exited/, /Level 3/, /Level 5/, /not recorded/]) assert.match(pg, re);
+    const list = (await hr.get('/onboarding/sheets/unmaze')).text; assert.match(list, /Client access/); assert.match(list, /Acme Sheet Client \(Level 3, /); assert.match(list, /Beta Sheet Client \(Level 5\)/);
+    const bc = (await hr.get(`/onboarding/sheets/basecamp/${e.id}`)).text; assert.match(bc, /Acme Sheet Client/); assert.ok(!bc.includes('Beta Sheet Client'), 'access that was not given is not listed');
+    assert.match((await hr.get('/onboarding/sheets/dropbox')).text, /<li>Beta Sheet Client<\/li>/);
+    // details typed before access moved to Client Operations are kept, not shown
+    run("INSERT INTO employee_setup (employee_id, item, status, done_on, data, updated_by, updated_at) VALUES (?, 'basecamp', 'pending', NULL, ?, NULL, ?)", e.id, JSON.stringify({ projects: 'Earlier Entry' }), today());
+    assert.ok(!(await hr.get(`/onboarding/sheets/basecamp/${e.id}`)).text.includes('Earlier Entry'));
+    await hr.post(`/onboarding/sheets/basecamp/${e.id}`, { status: 'pending', f_account: 'work@example.invalid' }); const kept = JSON.parse(sheet(e.id, 'basecamp').data); assert.deepEqual([kept.projects, kept.account], ['Earlier Entry', 'work@example.invalid']);
+    run('DELETE FROM ops_access_col WHERE employee_id = ?', e.id);
     assert.match((await hr.get(`/onboarding/sheets/system/${e.id}`)).text, /Configuration date/);
   });
   it('the report prints the template sections for HR only, without ID numbers, address or phone', async () => {
@@ -1044,13 +1061,13 @@ describe('Joining set-up: bulk Excel download and upload', () => {
     const r = await dl(hr, '/onboarding/setup.xlsx'); assert.equal(r.status, 200); assert.match(r.type, /spreadsheetml/); assert.match(r.disp, /joining-setup-all-/);
     const wb = await load(r.buf); assert.deepEqual(wb.worksheets.map((w) => w.name), ['Set-up', 'Lists', 'Summary', 'About']); const ws = wb.getWorksheet('Set-up')!;
     const heads: string[] = []; ws.getRow(1).eachCell((c: any) => heads.push(String(c.value)));
-    for (const h of ['Employee code', 'Name (reference)', 'Joining date (reference)', 'BGV status (reference only)', 'Email access – Status', 'Email access – Date access given', 'Email access – Email address created', 'Email access – Two-step verification switched on', 'Unmaze app access – Role / access level', 'Unmaze app access – Email request date', 'Basecamp access – Projects / teams added to', 'Dropbox access – Permission', 'System access – Configuration date']) assert.ok(heads.includes(h), h);
+    for (const h of ['Employee code', 'Name (reference)', 'Joining date (reference)', 'BGV status (reference only)', 'Email access – Status', 'Email access – Date access given', 'Email access – Email address created', 'Email access – Two-step verification switched on', 'Unmaze app access – Email request date', 'Unmaze app access – Client access (from Client Operations, reference only)', 'Basecamp access – Client access (from Client Operations, reference only)', 'Dropbox access – Permission', 'System access – Configuration date']) assert.ok(heads.includes(h), h);
     assert.ok(!heads.some((h) => /^BGV –/.test(h)) && heads.filter((h) => /bgv/i.test(h)).length === 1, 'only a BGV status for reference');
     const staff = all<any>("SELECT code FROM employees WHERE status != 'left' AND is_active = 1"); assert.equal(ws.rowCount - 1, staff.length); for (const s of staff) rowOf(ws, s.code);
     const rr = rowOf(ws, target.code); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Status')).value, 'Done'); const dcell = ws.getCell(rr, colOf(ws, 'Email access – Date access given')); assert.ok(dcell.value instanceof Date && dcell.value.toISOString().slice(0, 10) === target.join_date); assert.match(String(dcell.numFmt), /dd-mmm-yyyy/);
     assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Email address created')).value, target.email); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Two-step verification switched on')).value, 'Yes');
     assert.equal(ws.getCell(rr, colOf(ws, 'Basecamp access – Account (email) invited')).value, "'=cmd|\"/c calc\"!A1", 'a leading = is neutralised');
-    assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Status')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Basecamp access – Projects / teams added to')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Unmaze app access – Role / access level')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Two-step verification switched on')).dataValidation.type, 'list');
+    assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Status')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Dropbox access – Permission')).dataValidation.type, 'list'); assert.equal(ws.getCell(rr, colOf(ws, 'Email access – Two-step verification switched on')).dataValidation.type, 'list');
     assert.equal(ws.views[0].state, 'frozen'); assert.equal(ws.views[0].ySplit, 1);
     const sm = wb.getWorksheet('Summary')!; const f = sm.getCell(2, 2).value as any; assert.match(f.formula, /^COUNTIF\('Set-up'!/); assert.equal(typeof (sm.getCell(sm.rowCount - 2, 2).value as any).formula, 'string', 'totals are formulas'); assert.match(JSON.stringify(sm.getRow(sm.rowCount).values), /COUNTA/);
     assert.match(String(wb.getWorksheet('About')!.getCell(1, 2).value), /Confidential/);
@@ -1062,7 +1079,7 @@ describe('Joining set-up: bulk Excel download and upload', () => {
 
   it('round trip: the unchanged download re-uploads with nothing to change (including neutralised text) and nothing is saved by a preview', async () => {
     const { hr, wb } = await fresh(); const before = total(); const t = await preview(hr, wb);
-    assert.match(t, /<b>0<\/b> sheet\(s\) to change/); assert.match(t, /Nothing has been saved yet/); assert.ok(!t.includes('Save 0'), 'nothing to confirm'); assert.equal(total(), before);
+    assert.match(t, /<b>0<\/b> sheet\(s\) to change/); assert.ok(!t.includes('from Client Operations'), 'the reference columns are not reported as unknown'); assert.match(t, /Nothing has been saved yet/); assert.ok(!t.includes('Save 0'), 'nothing to confirm'); assert.equal(total(), before);
     const prev = actions('setup.bulk_previewed').at(-1)!; assert.match(prev.detail, /rows_read/);
   });
 
@@ -1076,15 +1093,14 @@ describe('Joining set-up: bulk Excel download and upload', () => {
     c(F, 'Email access – Remarks').value = 'x'.repeat(500);                          // over length
     c(F, 'Email access – Email address created').value = 'password: Hunter22';       // looks like a password
     c(G, 'Unmaze app access – Account / user name').value = '482913';                // looks like a one-time code
-    c(H, 'Unmaze app access – Role / access level').value = 'Superuser';              // not an option
-    c(H, 'Basecamp access – Projects / teams added to').value = 'No Such Client';     // not in the client master
+    c(H, 'Dropbox access – Permission').value = 'Superuser';                          // not an option
     c(H, 'Email access – Two-step verification switched on').value = 'Maybe';         // not yes/no
     c(H, 'Email access – Date access given').value = 'yesterday';                    // wrong format
     c(H, 'Dropbox access – Status').value = { formula: '1+1' } as any;               // formula cell
     const L = ws.addRow([]); L.getCell(1).value = A.code; L.getCell(colOf(ws, 'Email access – Status')).value = 'Pending';   // duplicate row
     ws.addRow(['ZZ-NOPE-999']);                                                      // unknown code
     const t = await preview(hr, wb);
-    for (const re of [/is not a status/, /is in the future/, /is before the joining date/, /Done needs a date/, /the limit is 400/, /looks like a password or a one-time code/, /is not one of Level 1/, /is not one of Yes, No/, /is not in the client master/, /is not a valid date/, /contains a formula/, /Duplicate of row \d+/, /Unknown employee code/]) assert.match(t, re);
+    for (const re of [/is not a status/, /is in the future/, /is before the joining date/, /Done needs a date/, /the limit is 400/, /looks like a password or a one-time code/, /is not one of Restricted, Admin/, /is not one of Yes, No/, /is not a valid date/, /contains a formula/, /Duplicate of row \d+/, /Unknown employee code/]) assert.match(t, re);
     assert.ok(t.includes('Email access (item skipped for') && t.includes('Row'), 'skips name the row, the code and the cell'); assert.ok(!t.includes('Hunter22') && !t.includes('482913'), 'refused secrets are not echoed back');
     assert.match(t, /Done without a date: not accepted/); assert.match(t, /<b>0<\/b> sheet\(s\) to change/);
     // option: Done with no date is accepted and recorded as not recorded
@@ -1102,9 +1118,8 @@ describe('Joining set-up: bulk Excel download and upload', () => {
 
   it('confirm saves in one transaction after a backup, with audit entries holding counts and statuses only; a failed save changes nothing', async () => {
     const { hr, wb, ws } = await fresh(); const A = E('arjun.das'), B = E('meera.iyer'); const setC = (e: any, h: string, v: any) => { ws.getCell(rowOf(ws, e.code), colOf(ws, h)).value = v; };
-    run("INSERT OR IGNORE INTO clients (name, status) VALUES ('FOLDERMARK', 'Existing')");
     const day = (e: any) => (e.join_date > addDays(today(), -4) ? e.join_date : addDays(today(), -4));
-    setC(A, 'Dropbox access – Status', 'Done'); setC(A, 'Dropbox access – Date access given', dmy(day(A))); setC(A, 'Dropbox access – Folders shared', 'FOLDERMARK'); setC(A, 'Dropbox access – Permission', 'Admin');
+    setC(A, 'Dropbox access – Status', 'Done'); setC(A, 'Dropbox access – Date access given', dmy(day(A))); setC(A, 'Dropbox access – Remarks', 'FOLDERMARK'); setC(A, 'Dropbox access – Permission', 'Admin');
     setC(B, 'Dropbox access – Status', 'Pending'); setC(B, 'Dropbox access – Account (email) invited', 'sn@example.invalid');
     const t = await preview(hr, wb); assert.match(t, /<b>2<\/b> sheet\(s\) to change/); const token = /name="token" value="([^"]+)"/.exec(t)![1]; assert.equal(S_(A.id, 'dropbox'), undefined, 'the preview saved nothing');
     // a failed save (a database error part-way) rolls everything back
@@ -1116,9 +1131,9 @@ describe('Joining set-up: bulk Excel download and upload', () => {
     const backupsBefore = fs.readdirSync(path.join(tmp, 'backups')).filter((f) => f.includes('setup-upload')).length;
     const ok = await hr.follow(await hr.post('/onboarding/setup/import/apply', { token: token2 })); assert.match(ok.text, /Saved 2 sheet\(s\) for 2 people/); assert.match(ok.text, /A backup was taken first/);
     assert.ok(fs.readdirSync(path.join(tmp, 'backups')).filter((f) => f.includes('setup-upload')).length > backupsBefore, 'a backup file exists');
-    const a = S_(A.id, 'dropbox'); assert.deepEqual([a.status, a.done_on], ['done', day(A)]); assert.equal(JSON.parse(a.data).folders, 'FOLDERMARK'); assert.equal(S_(B.id, 'dropbox').status, 'pending');
+    const a = S_(A.id, 'dropbox'); assert.deepEqual([a.status, a.done_on], ['done', day(A)]); assert.equal(JSON.parse(a.data).remarks, 'FOLDERMARK'); assert.equal(S_(B.id, 'dropbox').status, 'pending');
     const imp = JSON.parse(actions('setup.bulk_imported').at(-1)!.detail); assert.equal(imp.sheets_changed, 2); assert.equal(imp.people_changed, 2); assert.ok('rows_read' in imp && 'unchanged' in imp && 'backup' in imp);
-    const per = actions('setup.sheet_saved').map((x) => JSON.parse(x.detail)).filter((e: any) => e.source === 'excel_upload'); assert.equal(per.length, 2); const pa = per.find((e: any) => e.status?.new === 'done'); assert.deepEqual(pa.status, { old: 'not_recorded', new: 'done' }); assert.deepEqual(pa.done_on, { old: null, new: day(A) }); assert.deepEqual(pa.fields_changed.sort(), ['account', 'folders', 'permission'], 'the pre-filled account is saved along with the changes');
+    const per = actions('setup.sheet_saved').map((x) => JSON.parse(x.detail)).filter((e: any) => e.source === 'excel_upload'); assert.equal(per.length, 2); const pa = per.find((e: any) => e.status?.new === 'done'); assert.deepEqual(pa.status, { old: 'not_recorded', new: 'done' }); assert.deepEqual(pa.done_on, { old: null, new: day(A) }); assert.deepEqual(pa.fields_changed.sort(), ['account', 'permission', 'remarks'], 'the pre-filled account is saved along with the changes');
     const log = JSON.stringify(all('SELECT detail FROM audit_log WHERE action LIKE \'setup.%\'')); assert.ok(!log.includes('FOLDERMARK') && !log.includes('sn@example.invalid') && !log.includes('example.invalid'), 'no detail values in the audit log');
     assert.ok(verifyAuditChain().ok);
     // a second identical upload finds nothing to change
@@ -1493,6 +1508,67 @@ describe('Client operations (OPS) tab', () => {
     assert.match(await say({ listed_0: '1', unmaze_level_0: '4', unmaze_given_0: '2027-01-04' }), /Nothing changed/);
     run('UPDATE ops_client_master SET partner = ?, project_lead = ?, project_support_1 = ?, project_support_2 = ? WHERE client_id = ?', before.partner, before.project_lead, before.project_support_1, before.project_support_2, acme);
     assert.equal((await (await login('rohan.mehta')).post('/ops/access/record', { ...base, unmaze_level_0: '1' })).status, 403);
+  });
+
+  it('downloads everyone\'s client access in Excel and takes it back: preview first, then save', async () => {
+    const hr = await login('priya.raman'); const emp = await login('rohan.mehta');
+    const E = (n: string) => get<any>('SELECT * FROM employees WHERE email = ?', EMAIL(n))!;
+    const A = E('arjun.das'), M = E('meera.iyer');
+    run("INSERT OR IGNORE INTO clients (name, status) VALUES ('Bulk Access Client', 'Existing'), ('Bulk Gone Client', 'Exit')");
+    const lastCol = get<any>('SELECT COALESCE(MAX(id), 0) n FROM ops_access_col')!.n as number; // what this test adds is removed again at the end
+    const dl = async (c: any) => { const r = await fetch(base + '/ops/access.xlsx', { headers: { cookie: c.cookie } }); return { status: r.status, buf: Buffer.from(await r.arrayBuffer()) }; };
+    const load = async () => { const wb = new ExcelJS.Workbook(); await wb.xlsx.load((await dl(hr)).buf as any); return wb; };
+    const up = async (wb: any) => { const fd = new FormData(); fd.append('file', new Blob([new Uint8Array(await wb.xlsx.writeBuffer())]), 'access.xlsx'); return hr.req('POST', '/ops/access/import/preview', undefined, { multipart: fd }); };
+    const preview = async (wb: any) => { const r = await up(wb); assert.equal(r.status, 200, r.loc); return r.text; };
+    const apply = async (page: string) => hr.follow(await hr.post('/ops/access/import/apply', { token: /name="token" value="([^"]+)"/.exec(page)![1] }));
+    const cell = (who: number, system: string) => get<any>("SELECT v.value, v.given FROM ops_access_cell v JOIN ops_access_row r ON r.id = v.row_id JOIN ops_access_col k ON k.id = v.col_id WHERE r.system = ? AND r.item = 'Bulk Access Client' AND k.employee_id = ?", system, who);
+    const cells = () => get<any>('SELECT COUNT(*) n FROM ops_access_cell')!.n as number;
+    const spare = (ws: any) => { let r = 2; while (ws.getCell(r, 1).value) r++; return r; };
+    const put = (ws: any, r: number, values: Record<number, unknown>) => { for (const [c, v] of Object.entries(values)) ws.getCell(r, Number(c)).value = v; };
+    const find = (ws: any, code: string, client: string) => { let n = 0; ws.eachRow((row: any, i: number) => { if (row.getCell(1).value === code && row.getCell(3).value === client) n = i; }); assert.ok(n, `${code} ${client}`); return n; };
+    const dmy = (d: string) => { const [y, m, dd] = d.split('-'); return `${dd}-${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m) - 1]}-${y}`; };
+
+    assert.equal((await dl(emp)).status, 403); assert.equal((await emp.get('/ops/access/import')).status, 403);
+    assert.match((await hr.get('/ops/access')).text, /href="\/ops\/access\.xlsx">Download template \/ current data \(Excel\)<\/a> <a class="btn" href="\/ops\/access\/import">Upload Excel/);
+
+    let wb = await load(); let ws = wb.getWorksheet('Access')!;
+    assert.deepEqual(wb.worksheets.map((w) => w.name), ['Access', 'Summary', 'Lists', 'About']);
+    assert.deepEqual([1, 3, 5, 6, 7, 9].map((c) => ws.getCell(1, c).value), ['Employee code', 'Client / project', 'Unmaze level', 'Unmaze access given on', 'Dropbox access', 'Basecamp access']);
+    const codes = new Set<unknown>(); ws.eachRow((r: any, i: number) => { if (i > 1) codes.add(r.getCell(1).value); });
+    for (const e of all<any>("SELECT code FROM employees WHERE status != 'left' AND is_active = 1")) assert.ok(codes.has(e.code), 'every current employee is listed');
+    assert.match((ws.getCell(2, 2).value as any).formula, /VLOOKUP\(A2,Lists!/);
+    const sm = wb.getWorksheet('Summary')!; assert.match((sm.getCell(2, 3).value as any).formula, /^COUNTIFS\(Access!/); assert.match((sm.getCell(sm.rowCount, 3).value as any).formula, /^SUM\(C2:C\d+\)$/);
+    // the download as it is changes nothing, including dates already recorded
+    let page = await preview(wb); assert.match(page, /<b>0<\/b> access change\(s\)/); assert.match(page, /<b>0<\/b> skipped/);
+
+    const on = addDays(today(), -3); let r = spare(ws); const before = cells();
+    put(ws, r++, { 1: A.code, 3: 'bulk access client', 5: 'Level 2', 6: new Date(`${on}T00:00:00Z`), 7: 'yes', 10: dmy(on) });
+    put(ws, r++, { 1: A.code, 3: 'Bulk Gone Client', 7: 'Yes' });
+    put(ws, r++, { 1: 'ZZ-9999', 3: 'Bulk Access Client', 7: 'Yes' });
+    put(ws, r++, { 1: M.code, 3: 'No Such Client', 7: 'Yes' });
+    put(ws, r++, { 1: M.code, 3: 'Bulk Access Client', 6: dmy(on), 7: 'Maybe', 10: dmy(addDays(today(), 5)) });
+    put(ws, r++, { 1: M.code, 3: 'Acme Test', 5: { formula: '"Level 1"' } });
+    page = await preview(wb);
+    assert.match(page, /<b>3<\/b> access change\(s\) for <b>1<\/b> people/);
+    for (const re of [/has exited: access can only be removed/, /Unknown employee code/, /is not in the client master or the access matrix/, /Choose the Unmaze level/, /is not Yes or No/, /is in the future/, /contains a formula/]) assert.match(page, re);
+    assert.equal(cells(), before, 'the preview saves nothing');
+    const done = (await apply(page)).text; assert.match(done, /Saved 3 access change\(s\) for 1 people\. A backup was taken first/);
+    assert.deepEqual({ ...cell(A.id, 'unmaze') }, { value: 'Level 2', given: on }); assert.deepEqual({ ...cell(A.id, 'dropbox') }, { value: 'Y', given: null }); assert.deepEqual({ ...cell(A.id, 'basecamp') }, { value: 'Y', given: on });
+    assert.equal(cell(M.id, 'dropbox'), undefined);
+    assert.ok(fs.readdirSync(path.join(tmp, 'backups')).some((f) => f.includes('access-upload')), 'a backup file exists');
+    assert.ok(actions('ops.access_changed').filter((a) => a.detail.includes('excel_upload')).length === 3); assert.match(actions('ops.access_bulk_imported').at(-1)!.detail, /"changes":3/); assert.ok(verifyAuditChain().ok);
+
+    // a new download shows it; None and No remove it, a blank cell keeps it
+    wb = await load(); ws = wb.getWorksheet('Access')!; r = find(ws, A.code, 'Bulk Access Client');
+    assert.deepEqual([5, 7, 9].map((c) => ws.getCell(r, c).value), ['Level 2', 'Yes', 'Yes']); assert.equal((ws.getCell(r, 10).value as Date).toISOString().slice(0, 10), on);
+    put(ws, r, { 5: 'None', 6: null, 7: null, 9: 'No', 10: null });
+    page = await preview(wb); assert.match(page, /<b>2<\/b> access change\(s\)/); await apply(page);
+    assert.deepEqual({ ...cell(A.id, 'unmaze') }, { value: '-', given: null }); assert.deepEqual({ ...cell(A.id, 'basecamp') }, { value: 'N', given: null }); assert.equal(cell(A.id, 'dropbox')!.value, 'Y');
+    assert.match((await hr.follow(await hr.post('/ops/access/import/apply', { token: /name="token" value="([^"]+)"/.exec(page)![1] }))).text, /preview has expired/, 'a token is single-use');
+    ws.getCell(1, 1).value = 'Code'; assert.match((await hr.follow(await up(wb))).text, /header row does not match/);
+    const added = "(SELECT id FROM clients WHERE name IN ('Bulk Access Client', 'Bulk Gone Client'))";
+    run("DELETE FROM ops_access_row WHERE item IN ('Bulk Access Client', 'Bulk Gone Client')"); run('DELETE FROM ops_access_col WHERE id > ?', lastCol);
+    run(`DELETE FROM client_staff WHERE client_id IN ${added}`); run(`DELETE FROM ops_client_master WHERE client_id IN ${added}`); run("DELETE FROM clients WHERE name IN ('Bulk Access Client', 'Bulk Gone Client')");
   });
 
   it('saves edits, keeps the staffing level in step and audits without free text', async () => {

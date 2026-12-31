@@ -3,12 +3,14 @@
    including people who joined long ago, with its own status (not recorded / pending / done / not applicable) and the date access was given.
    When the person has an onboarding checklist, the matching task is linked to the same sheet: a task action updates the sheet automatically, and a sheet
    change is offered to HR as "make the task match" (never applied silently), so there is one set of facts, not two.
+   Which clients a person can reach in the Unmaze app, Basecamp and Dropbox is NOT typed here: Client Operations records it
+   (access matrix) and the three sheets show all of it, per person. Details typed on these sheets before that are kept, not shown.
    The sheets hold work-account details only: NEVER passwords or one-time codes. Visible to HR, the employee, their manager and the task assignee;
    edited by HR only. The audit log records which fields changed (not their values) and the old and new status and date. */
 import { Router } from 'express';
 import { all, get, run, tx } from '../db.ts';
 import { audit } from '../audit.ts';
-import { isHR } from '../rbac.ts';
+import { isHR, can } from '../rbac.ts';
 import { needPerm, render, back, notFound, forbidden, S, oneOf, body, idParam } from '../http.ts';
 import { html, raw, form, table, button, badge, statusBadge, fmtDate, fmtTs } from '../views.ts';
 import { fullName, doneDateLabel, checklistStart, doneDateError, maybeCompleteCase } from '../lib.ts';
@@ -18,8 +20,8 @@ import type { Raw } from '../views.ts';
 
 export const setupRouter = Router();
 
-/* Field kinds: email = picked from the employee directory; account = text that starts as the person's work email; clients = any number of names from the client master; date = a date picker. */
-type Field = { key: string; label: string; kind: 'text' | 'area' | 'select' | 'email' | 'account' | 'clients' | 'date'; options?: string[]; max?: number };
+/* Field kinds: email = picked from the employee directory; account = text that starts as the person's work email; date = a date picker. */
+type Field = { key: string; label: string; kind: 'text' | 'area' | 'select' | 'email' | 'account' | 'date'; options?: string[]; max?: number };
 interface Def { key: string; label: string; match: RegExp; fields: Field[]; summary: string[]; dateLabel?: string }
 const REMARKS: Field = { key: 'remarks', label: 'Remarks', kind: 'area', max: 400 };
 const REQUESTED: Field = { key: 'request_date', label: 'Email request date', kind: 'date' };
@@ -28,20 +30,27 @@ export const SETUP: Def[] = [
   { key: 'bgv', label: 'BGV', match: /^bgv/i, fields: [], summary: [] },
   { key: 'email', label: 'Email access', match: /^e-?mail/i, summary: ['address'], fields: [
     { key: 'address', label: 'Email address created', kind: 'email', max: 120 }, { key: 'mfa', label: 'Two-step verification switched on', kind: 'select', options: ['Yes', 'No'] }, REMARKS] },
-  { key: 'unmaze', label: 'Unmaze app access', match: /^unmaze/i, summary: ['account', 'role'], fields: [
-    REQUESTED, { ...ACCOUNT, label: 'Account / user name' }, { key: 'role', label: 'Role / access level', kind: 'select', options: ['Level 1', 'Level 2', 'Level 3', 'Level 4', 'Level 5', 'Level 6'] },
-    { key: 'scope', label: 'Clients or workspaces opened', kind: 'clients' }, REMARKS] },
-  { key: 'basecamp', label: 'Basecamp access', match: /^basecamp/i, summary: ['account', 'projects'], fields: [REQUESTED, ACCOUNT, { key: 'projects', label: 'Projects / teams added to', kind: 'clients' }, REMARKS] },
+  { key: 'unmaze', label: 'Unmaze app access', match: /^unmaze/i, summary: ['account'], fields: [REQUESTED, { ...ACCOUNT, label: 'Account / user name' }, REMARKS] },
+  { key: 'basecamp', label: 'Basecamp access', match: /^basecamp/i, summary: ['account'], fields: [REQUESTED, ACCOUNT, REMARKS] },
   { key: 'dropbox', label: 'Dropbox access', match: /^dropbox/i, summary: ['account', 'permission'], fields: [
-    REQUESTED, ACCOUNT, { key: 'folders', label: 'Folders shared', kind: 'clients' }, { key: 'permission', label: 'Permission', kind: 'select', options: ['Restricted', 'Admin'] }, REMARKS] },
+    REQUESTED, ACCOUNT, { key: 'permission', label: 'Permission', kind: 'select', options: ['Restricted', 'Admin'] }, REMARKS] },
   { key: 'system', label: 'System access', match: /^system/i, summary: ['remarks'], dateLabel: 'Configuration date', fields: [REMARKS] },
 ];
 export const dateLabelOf = (d: Def): string => d.dateLabel ?? doneDateLabel('Access');
 /** What a field starts with before anything is saved: the person's work email, for the email and account fields. */
 export const defaultOf = (f: Field, emp: any): string => (f.kind === 'email' || f.kind === 'account' ? emp.email ?? '' : '');
-export const clientNames = (): string[] => all<any>("SELECT name FROM clients WHERE status != 'Exit' ORDER BY name COLLATE NOCASE").map((c) => c.name);
 export const directoryEmails = (): string[] => all<any>("SELECT email FROM employees WHERE status != 'left' AND is_active = 1 ORDER BY email COLLATE NOCASE").map((e) => e.email);
-export const splitList = (v: string): string[] => v.split(';').map((x) => x.trim()).filter(Boolean);
+/* ---------- client access, from Client Operations ---------- */
+/** The sheets whose client access is recorded in the access matrix; the matrix system has the same key. */
+export const fromOps = (key: string): boolean => key === 'unmaze' || key === 'basecamp' || key === 'dropbox';
+export interface ClientAccess { name: string; value: string; given: string | null; exited: boolean; open: boolean }
+/** Every client and project the person has access to in one system, as Client Operations holds it. */
+export const opsAccess = (empId: number, key: string): ClientAccess[] => all<any>(`SELECT COALESCE(c.name, r.item) AS name, v.value, v.given, c.status FROM ops_access_cell v
+  JOIN ops_access_row r ON r.id = v.row_id JOIN ops_access_col k ON k.id = v.col_id LEFT JOIN clients c ON c.id = r.client_id
+  WHERE r.system = ? AND k.employee_id = ? AND (v.value = 'Y' OR v.value LIKE 'Level%') ORDER BY name COLLATE NOCASE`, key, empId)
+  .map((x) => ({ name: x.name, value: x.value, given: x.given, exited: x.status === 'Exit', open: !x.status || x.status === 'Existing' || x.status === 'New' }));
+/** "Client (Level 5, 04 Jan 2027)", the level for the Unmaze app only. */
+export const accessText = (x: ClientAccess): string => { const extra = [x.value === 'Y' ? '' : x.value, x.given ? fmtDate(x.given) : ''].filter(Boolean); return extra.length ? `${x.name} (${extra.join(', ')})` : x.name; };
 export const setupDef = (title: string): Def | undefined => SETUP.find((d) => d.match.test(String(title).trim()));
 /** The grouped items only exist on onboarding checklists. */
 export const setupKindOf = (t: { title: string }, c: { kind: string }): Def | undefined => (c.kind === 'onboarding' ? setupDef(t.title) : undefined);
@@ -57,19 +66,24 @@ export const SHEET_TO_TASK: Record<string, string> = { done: 'done', pending: 'p
 /** The person's current onboarding checklist (the latest one that is not cancelled), if any. */
 export const linkedCase = (empId: number) => get<any>("SELECT * FROM checklist_cases WHERE employee_id = ? AND kind = 'onboarding' AND status != 'cancelled' ORDER BY id DESC LIMIT 1", empId);
 export const itemTask = (caseId: number, key: string) => all<any>('SELECT * FROM checklist_tasks WHERE case_id = ? ORDER BY sort, id', caseId).find((t) => setupDef(t.title)?.key === key);
-export interface Eff { status: SheetStatus; done_on: string | null; data: Record<string, string>; row: any | null; case: any | null; task: any | null }
+export interface Eff { empId: number; status: SheetStatus; done_on: string | null; data: Record<string, string>; row: any | null; case: any | null; task: any | null }
 /** Status, date and details of one person's sheet. With no saved sheet, the linked checklist task (if any) shows through until the sheet is first saved. */
 export function sheetState(empId: number, key: string): Eff {
   const row = get<any>('SELECT * FROM employee_setup WHERE employee_id = ? AND item = ?', empId, key);
   const c = linkedCase(empId) ?? null; const task = c ? itemTask(c.id, key) ?? null : null;
   let data: Record<string, string> = {}; try { data = row ? JSON.parse(row.data) : {}; } catch { /* unreadable details are shown as empty */ }
-  if (row) return { status: row.status, done_on: row.done_on ?? null, data, row, case: c, task };
-  if (task) return { status: TASK_TO_SHEET[task.status] ?? 'pending', done_on: task.status === 'done' ? task.done_on ?? null : null, data, row: null, case: c, task };
-  return { status: 'not_recorded', done_on: null, data, row: null, case: c, task: null };
+  if (row) return { empId, status: row.status, done_on: row.done_on ?? null, data, row, case: c, task };
+  if (task) return { empId, status: TASK_TO_SHEET[task.status] ?? 'pending', done_on: task.status === 'done' ? task.done_on ?? null : null, data, row: null, case: c, task };
+  return { empId, status: 'not_recorded', done_on: null, data, row: null, case: c, task: null };
 }
 /** True when a saved sheet and its linked task disagree on status or date. */
 export const mismatch = (s: Eff): boolean => !!(s.row && s.task && (s.task.status !== SHEET_TO_TASK[s.status] || (s.status === 'done' && !!s.done_on && s.task.done_on !== s.done_on)));
-export const summaryOf = (d: Def, s: Eff): string => { if (d.key === 'bgv') return ''; const parts = d.summary.map((k) => s.data[k]).filter(Boolean); return parts.length ? parts.join(' · ') : 'Not filled in yet'; };
+export const summaryOf = (d: Def, s: Eff): string => {
+  if (d.key === 'bgv') return '';
+  const parts = d.summary.map((k) => s.data[k]).filter(Boolean);
+  if (fromOps(d.key)) { const list = opsAccess(s.empId, d.key); if (list.length) parts.push(list.map(accessText).join('; ')); }
+  return parts.length ? parts.join(' · ') : fromOps(d.key) ? 'No client access recorded' : 'Not filled in yet';
+};
 /** One-line summary of an item for an employee: the BGV status, or what the sheet records. */
 export function setupSummary(t: any, c: any): string {
   const d = setupKindOf(t, c); if (!d) return '';
@@ -100,11 +114,6 @@ const fld = (f: Field, v: string, off: boolean): Raw => {
     const opts = f.kind === 'select' ? f.options! : directoryEmails(); const all_ = v && !opts.includes(v) ? [v, ...opts] : opts;
     return html`<label class="f"><span>${f.label}</span><select name="${name}" ${dis}><option value="">— select —</option>${all_.map((o) => html`<option ${o === v ? raw('selected') : ''}>${o}</option>`)}</select></label>`;
   }
-  if (f.kind === 'clients') {
-    const chosen = splitList(v); const names = clientNames(); const list = [...chosen.filter((c) => !names.includes(c)), ...names];
-    return html`<div class="f multi-f"><span class="lbl">${f.label}</span><details class="multi" data-multi><summary data-multi-summary>${chosen.length ? chosen.join('; ') : 'Pick from the client master'}</summary>
-      <input type="search" placeholder="Search clients" aria-label="Search clients" data-multi-search><div class="checks">${list.map((c) => html`<label class="chk"><input type="checkbox" name="${name}" value="${c}" ${chosen.includes(c) ? raw('checked') : ''} ${dis}> ${c}</label>`)}</div></details></div>`;
-  }
   if (f.kind === 'date') return html`<label class="f"><span>${f.label}</span><input type="date" name="${name}" value="${v}" max="${today()}" ${dis}></label>`;
   if (f.kind === 'area') return html`<label class="f"><span>${f.label}</span><textarea name="${name}" rows="2" maxlength="${f.max ?? 300}" ${dis}>${v}</textarea></label>`;
   return html`<label class="f"><span>${f.label}</span><input name="${name}" value="${v}" maxlength="${f.max ?? 120}" autocomplete="off" ${dis}></label>`;
@@ -115,6 +124,16 @@ function context(req: any, res: any) {
   if (d.key === 'bgv') { if (isHR(u) || emp.id === u.id) res.redirect(`/bgv/${emp.id}`); else forbidden(req, res, 'background verification'); return null; }
   if (!mayView(u, emp, d.key)) { forbidden(req, res, 'set-up sheet not visible'); return null; }
   return { u, d, emp, hr: isHR(u) };
+}
+
+/** All of one person's client access in one system, as a table. Those who run Client Operations can open a client from it. */
+function accessCard(u: any, emp: any, d: Def): Raw {
+  const list = opsAccess(emp.id, d.key), level = d.key === 'unmaze', edit = can(u, 'ops.manage');
+  return html`<div class="card"><h2>Client access <small class="muted">${list.length}</small></h2>
+  ${table(['Client / project', ...(level ? ['Level'] : []), 'Access given on'], list.map((x) => [
+    html`${edit && x.open ? html`<a href="/ops/access?system=${d.key}&client=${encodeURIComponent(x.name)}">${x.name}</a>` : x.name}${x.exited ? html` ${badge('exited', 'bad')}` : ''}`,
+    ...(level ? [x.value] : []), x.given ? fmtDate(x.given) : 'not recorded']), { empty: 'No client access recorded in Client Operations.' })}
+  <p class="muted small">From Client Operations → Access matrix, where it is given and removed.${edit ? html` <a href="/ops/access?system=${d.key}">Open the access matrix</a>` : ''}</p></div>`;
 }
 
 /* ---------- old task-based links keep working ---------- */
@@ -138,6 +157,7 @@ setupRouter.get('/onboarding/sheets/:key/:eid', needPerm('tasks.own'), (req, res
   <dl class="refline"><div><dt>Employee code</dt><dd>${emp.code}</dd></div><div><dt>Name</dt><dd>${fullName(emp)}</dd></div><div><dt>Joining date</dt><dd>${fmtDate(emp.join_date)}</dd></div>
   ${hr || emp.id === x.u.id ? html`<div><dt>BGV status</dt><dd><a href="/bgv/${emp.id}">${bgvRef(emp.id)}</a></dd></div>` : ''}</dl>${taskLine}</div>
   ${offer}
+  ${fromOps(d.key) ? accessCard(x.u, emp, d) : ''}
   <div class="card"><h2>${d.label} details</h2>
   ${form(req.sess!.csrf, `/onboarding/sheets/${d.key}/${emp.id}`, html`<div class="grid2"><label class="f"><span>Status</span><select name="status" ${off ? raw('disabled') : ''}>${statusOpts.map(([k, l]) => html`<option value="${k}" ${k === (s.row || s.task ? s.status : '') ? raw('selected') : ''}>${l}</option>`)}</select></label>
     ${d.fields.filter((f) => f.key === 'request_date').map((f) => fld(f, s.data[f.key] ?? '', off))}
@@ -152,8 +172,7 @@ setupRouter.post('/onboarding/sheets/:key/:eid', needPerm('onboarding.manage'), 
   const nu: Record<string, string> = {};
   for (const f of d.fields) {
     const v = b[`f_${f.key}`];
-    if (f.kind === 'clients') { const known = new Set([...clientNames(), ...splitList(cur.data[f.key] ?? '')]); nu[f.key] = [...new Set((Array.isArray(v) ? v : [v]).map((x) => S(x, 200)).filter((x) => known.has(x)))].join('; '); }
-    else if (f.kind === 'select') nu[f.key] = oneOf(S(v, 40), f.options as readonly string[]) ?? '';
+    if (f.kind === 'select') nu[f.key] = oneOf(S(v, 40), f.options as readonly string[]) ?? '';
     else if (f.kind === 'email') { const x = S(v, 120); nu[f.key] = x === (cur.data[f.key] ?? '') || directoryEmails().includes(x) ? x : ''; }
     else if (f.kind === 'date') { const x = S(v, 10); if (x && (!isDate(x) || x > today())) return back(req, res, page, `${f.label}: enter a valid date, not in the future. Nothing was saved.`, 'err'); nu[f.key] = x; }
     else nu[f.key] = S(v, f.max ?? 300);
@@ -170,7 +189,7 @@ setupRouter.post('/onboarding/sheets/:key/:eid', needPerm('onboarding.manage'), 
   const onlyDefaults = !cur.row && !chosen && fields.every((k) => nu[k] === defaultOf(d.fields.find((f) => f.key === k)!, emp));
   if (status === 'not_recorded' || onlyDefaults || (!fields.length && !Object.keys(changes).length)) return back(req, res, page, 'Nothing was changed.');
   tx(() => { run('INSERT INTO employee_setup (employee_id, item, status, done_on, data, updated_by, updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(employee_id, item) DO UPDATE SET status = excluded.status, done_on = excluded.done_on, data = excluded.data, updated_by = excluded.updated_by, updated_at = excluded.updated_at',
-      emp.id, d.key, status, done_on, JSON.stringify(nu), u.id, iso());
+      emp.id, d.key, status, done_on, JSON.stringify({ ...cur.data, ...nu }), u.id, iso()); // details no longer asked here are kept
     audit(req, 'setup.sheet_saved', 'employee', emp.id, { item: d.key, fields_changed: fields, ...changes }); });
   back(req, res, page, 'Saved.');
 });
@@ -236,12 +255,19 @@ setupRouter.get('/onboarding/sheets/:key', needPerm('tasks.own'), (req, res) => 
   if (d.key === 'bgv') return res.redirect(isHR(u) ? '/bgv' : `/bgv/${u.id}`);
   const people = listFor(u); const states = people.map((e) => ({ e, s: sheetState(e.id, d.key) }));
   const n = (k: SheetStatus) => states.filter((x) => x.s.status === k).length;
-  const rows = states.map(({ e, s }) => [html`<a href="/onboarding/sheets/${d.key}/${e.id}">${fullName(e)}</a>`, fmtDate(s.case?.anchor_date ?? e.join_date), sbadge(s.status), s.status === 'done' ? (s.done_on ? fmtDate(s.done_on) : 'not recorded') : '—', summaryOf(d, s), html`<a href="/onboarding/sheets/${d.key}/${e.id}">${isHR(u) ? 'Open sheet' : 'View sheet'}</a>`]);
+  const rows = states.map(({ e, s }) => [html`<a href="/onboarding/sheets/${d.key}/${e.id}">${fullName(e)}</a>`, fmtDate(s.case?.anchor_date ?? e.join_date), sbadge(s.status), s.status === 'done' ? (s.done_on ? fmtDate(s.done_on) : 'not recorded') : '—', fromOps(d.key) ? accessList(d, e.id, s) : summaryOf(d, s), html`<a href="/onboarding/sheets/${d.key}/${e.id}">${isHR(u) ? 'Open sheet' : 'View sheet'}</a>`]);
   res.send(render(req, d.label, html`<div class="card"><p><a href="/onboarding">Back to Onboarding &amp; tasks</a>${isHR(u) ? html` · <a class="btn" href="/onboarding/setup.xlsx?item=${d.key}">Download this sheet (Excel)</a> <a class="btn" href="/onboarding/setup/import">Upload Excel</a>` : ''}</p>
   <p>${(['done', 'pending', 'not_applicable', 'not_recorded'] as SheetStatus[]).map((k) => html`<span class="badge muted">${STATUS_LABEL[k]}: ${n(k)}</span> `)}</p>
-  ${table(['Employee', 'Joining date', 'Status', dateLabelOf(d), 'Recorded', ''], rows, { empty: 'No employees to show.' })}
+  ${fromOps(d.key) ? html`<p class="muted small">Client access is shown as recorded in Client Operations → Access matrix.</p>` : ''}
+  ${table(['Employee', 'Joining date', 'Status', dateLabelOf(d), fromOps(d.key) ? 'Client access' : 'Recorded', ''], rows, { empty: 'No employees to show.' })}
     <p class="muted small">${isHR(u) ? 'Only HR fills in the sheets. Every current employee is listed, with or without an onboarding checklist.' : 'You can view the sheets of the people you are allowed to see.'}</p></div>`));
 });
+
+/** For the list page: the account, then every client on its own line. */
+function accessList(d: Def, empId: number, s: Eff): Raw {
+  const list = opsAccess(empId, d.key), own = d.summary.map((k) => s.data[k]).filter(Boolean).join(' · ');
+  return html`${own ? html`<div>${own}</div>` : ''}${list.length ? html`<ul class="accesslist">${list.map((x) => html`<li>${accessText(x)}</li>`)}</ul>` : html`<span class="muted">No client access recorded</span>`}`;
+}
 
 /* ---------- employee picker on the Onboarding tab ---------- */
 /** People this viewer may pick: HR everyone active, a manager their direct reports; others have no picker. */
