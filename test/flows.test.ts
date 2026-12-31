@@ -1350,6 +1350,22 @@ describe('Client operations (OPS) tab', () => {
     assert.equal((await (await login('anand.krishnan')).get('/ops')).status, 200);
   });
 
+  it('shows the standard weekly rows when no workbook has been imported, keyed as an import would key them', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test'); const saved = all<any>("SELECT * FROM ops_fields WHERE kind = 'weekly'");
+    run("DELETE FROM ops_fields WHERE kind = 'weekly'");
+    try {
+      const page = (await hr.get(`/ops/weekly/${acme}`)).text;
+      assert.doesNotMatch(page, /No tracker rows yet/);
+      for (const t of [/<h2>Fee<\/h2>/, /<h2>Basecamp<\/h2>/, /<h2>TDS<\/h2>/, /<h2>GST<\/h2>/, /data-panel="deliverables"/, /data-panel="feedback"/]) assert.match(page, t);
+      for (const s of saved) assert.ok(page.includes(`m_${s.key}"`) || /^(PIC|Support)$/.test(s.label), `same key as the imported row: ${s.label}`);
+      await hr.post(`/ops/weekly/${acme}`, { week: '2030-01-07', m_compliancetdsreturns: 'Filed' });
+      assert.equal(get<any>("SELECT value FROM ops_weekly WHERE client_id = ? AND week = '2030-01-07' AND metric = 'compliancetdsreturns'", acme)!.value, 'Filed');
+    } finally {
+      run("DELETE FROM ops_weekly WHERE week = '2030-01-07'");
+      for (const s of saved) run('INSERT INTO ops_fields (kind, key, grp, label, sort) VALUES (?,?,?,?,?)', s.kind, s.key, s.grp, s.label, s.sort);
+    }
+  });
+
   it('shows the weekly meeting one client at a time, in tabs, with PIC and Support kept from week to week', async () => {
     const hr = await login('priya.raman'); const acme = clientId('Acme Test');
     const key = (label: string) => get<{ key: string }>("SELECT key FROM ops_fields WHERE kind = 'weekly' AND label = ?", label)!.key;

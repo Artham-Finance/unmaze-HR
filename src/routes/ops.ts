@@ -7,7 +7,7 @@ import { needPerm, render, back, notFound, S, I, body, idParam } from '../http.t
 import { html, raw, table, form, input, select, button, badge, fmtDate, opts } from '../views.ts';
 import { fullName, activeEmployees } from '../lib.ts';
 import { today, isDate, iso, addDays, dow } from '../clock.ts';
-import { syncStaffLevel } from '../opsimport.ts';
+import { norm, syncStaffLevel } from '../opsimport.ts';
 
 export const opsRouter = Router();
 const view = needPerm('ops.view'), manage = needPerm('ops.manage');
@@ -77,9 +77,23 @@ const ENTRIES: [RegExp, Entry][] = [
   [/^weekly highlight/i, { type: 'date' }],
 ];
 const entryOf = (m: Metric): Entry => (placeOf(m)[0] === 'basic' ? ENTRIES.find(([rx]) => rx.test(m.label))?.[1] ?? {} : {});
-/** The workbook's rows, plus "Pending since" after the pending fee amount (kept here so a re-import cannot drop it). */
+/** The rows of the weekly meeting matrix, used until a workbook has been imported (so a new server is not left blank). */
+const STANDARD_ROWS: [string, string[]][] = [
+  ['PIC', ['PIC']],
+  ['Support', ['Support']],
+  ['Basic Inputs', ['Invoice shared Date', 'Fee collection - Pending', 'Basecamp Review on tasks', 'Basecamp Review on timesheets', 'Weekly highlights shared (Latest date)']],
+  ['Compliance', ['TDS workings sent date', 'TDS payments date', 'GSTR 1 workings shared date', 'GSTR 1 Filing status', 'GSTR 3B workings shared', 'GSTR 3B filing status',
+    'TDS Returns', 'TDS Returns: Q1', 'TDS Returns: Q2', 'TDS Returns: Q3', 'LUT', 'DPT', 'SFT', 'ISD', 'GSTR 9']],
+  ['Audit', ['Audit Status']],
+  ['Deliverables', ['Book keeping done till (Latest Date)', 'TB Review done till - Latest completed month', 'Adherence to MIS template format (Incl. Checklist)', 'Month of F&A shared', 'F&A Shared date', 'Adhoc']],
+  ['Generic Inputs', ['Areas of improvement', 'Challenges', 'People Update']],
+  ['Client Feed Back', ['Appreciations', 'Issues/Complaints']],
+];
+// keys are made the same way as on import, so entries stay with their row if the workbook is loaded later
+const standardFields = (): Metric[] => STANDARD_ROWS.flatMap(([grp, labels]) => labels.map((label) => ({ key: norm(`${grp} ${label}`), grp, label })));
+/** The workbook's rows (or the standard ones), plus "Pending since" after the pending fee amount (kept here so a re-import cannot drop it). */
 function weeklyFields(): Metric[] {
-  const rows: Metric[] = fields('weekly');
+  const saved: Metric[] = fields('weekly'), rows = saved.length ? saved : standardFields();
   const at = rows.findIndex((m) => /^fee collection.*pending$/i.test(m.label));
   if (at >= 0 && !rows.some((m) => /pending since/i.test(m.label))) rows.splice(at + 1, 0, { key: 'fee_pending_since', grp: rows[at].grp, label: 'Fee collection - Pending since' });
   return rows;
@@ -124,7 +138,7 @@ function weeklyPage(req: Request, c: any) {
   ${form(csrf(req), `/ops/weekly/${c.id}`, html`<input type="hidden" name="week" value="${week}"><input type="hidden" name="tab" value="${tab}">
   <div class="card clienthead"><div><h2>${c.name}</h2><span class="muted">${c.team ? `Team ${c.team} · ` : ''}week of ${fmtDate(week)}</span></div>
     ${metrics.filter(isFixed).map((m) => html`<label class="f"><span>${m.label}</span><input name="m_${m.key}" value="${fixed.get(m.key) ?? ''}" maxlength="200"></label>`)}</div>
-  ${!weekly.length ? html`<div class="card"><p class="muted">No tracker rows yet. They are loaded from the "Weekly meeting matrix" sheet.</p></div>` : html`
+  ${html`
   <div class="tabs bigtabs" role="tablist" data-tabs="${tab}">${TABS.map(([k, label]) => {
     const mine = weekly.filter((m) => placeOf(m)[0] === k), filled = mine.filter((m) => now.get(m.key)).length;
     return html`<button type="button" role="tab" class="tab ${k === tab ? 'active' : ''}" data-tab="${k}">${label} <small>${filled}/${mine.length}</small></button>`;
