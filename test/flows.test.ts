@@ -1366,19 +1366,40 @@ describe('Client operations (OPS) tab', () => {
     }
   });
 
-  it('shows the weekly meeting one client at a time, in tabs, with PIC and Support kept from week to week', async () => {
+  it('shows the weekly meeting one client at a time, in tabs, with who looks after the client filled in from the client master', async () => {
     const hr = await login('priya.raman'); const acme = clientId('Acme Test');
     const key = (label: string) => get<{ key: string }>("SELECT key FROM ops_fields WHERE kind = 'weekly' AND label = ?", label)!.key;
     const page = (await hr.get(`/ops/weekly/${acme}`)).text;
     for (const t of ['Basic inputs', 'Compliance', 'Deliverables', 'Others', 'Client feedback']) assert.match(page, new RegExp(t));
     assert.match(page, /class="card clientlist"[\s\S]*data-filter-list[\s\S]*aria-current="true"[^>]*><span>Acme Test<\/span>/);
     assert.match(page, /<h2>Fee<\/h2>/); assert.match(page, /<h2>TDS<\/h2>/);
-    await hr.post(`/ops/weekly/${acme}`, { week: '2031-05-05', tab: 'compliance', [`m_${key('PIC')}`]: 'Lead Person', [`m_${key('TDS Returns')}`]: 'Filed' });
-    const next = (await hr.get(`/ops/weekly/${acme}?week=2031-05-12`)).text;
-    assert.match(next, /value="Lead Person"/); assert.match(next, /Last: Filed/);
+    for (const label of ['Partner in charge', 'Team', 'Delivery head', 'Project lead', 'Project support 1', 'Project support 2']) assert.match(page, new RegExp(`<dt>${label}</dt>`));
+    assert.doesNotMatch(page, /<dt>PIC<\/dt>|>PIC<\/span>|>Support<\/span>/, 'the old PIC and Support boxes are gone');
+    const rohan = get<any>('SELECT first_name, last_name FROM employees WHERE email = ?', EMAIL('rohan.mehta'))!, full = `${rohan.first_name} ${rohan.last_name}`;
+    const saved = await hr.follow(await hr.post(`/ops/clients/${acme}`, { project_support_1: full })); assert.match(saved.text, /Saved\./);
+    assert.match((await hr.get(`/ops/weekly/${acme}`)).text, new RegExp(`<dt>Project support 1</dt><dd>${full}</dd>`), 'filled in from the client master');
+    const wrong = await hr.follow(await hr.post(`/ops/clients/${acme}`, { project_support_2: 'Nobody Atall' })); assert.match(wrong.text, /choose one person from the employee directory/);
+    await hr.post(`/ops/weekly/${acme}`, { week: '2031-05-05', tab: 'compliance', [`m_${key('TDS Returns')}`]: 'Filed' });
+    assert.match((await hr.get(`/ops/weekly/${acme}?week=2031-05-12`)).text, /Last: Filed/);
     await hr.post(`/ops/weekly/${acme}`, { week: '2031-05-05', [`m_${key('TDS Returns: Q1')}`]: 'Done' });
     assert.equal(get('SELECT value FROM ops_weekly WHERE client_id = ? AND metric = ?', acme, key('TDS Returns'))!.value, 'Filed', 'fields not sent are left alone');
-    assert.equal(get('SELECT value FROM ops_fixed WHERE client_id = ?', acme)!.value, 'Lead Person');
+  });
+
+  it('prints a week of the meeting for one client or all clients, with only what was entered', async () => {
+    const hr = await login('priya.raman'); const acme = clientId('Acme Test');
+    const key = (label: string) => get<{ key: string }>("SELECT key FROM ops_fields WHERE kind = 'weekly' AND label = ?", label)!.key;
+    await hr.post(`/ops/weekly/${acme}`, { week: '2031-06-02', [`m_${key('TDS Returns')}`]: 'Filed <early>', [`m_${key('Invoice shared Date')}`]: '2031-06-03' });
+    const screen = (await hr.get(`/ops/weekly/${acme}?week=2031-06-02`)).text;
+    assert.ok(screen.includes(`href="/ops/weekly/${acme}/print?week=2031-06-02"`) && screen.includes('href="/ops/weekly/print?week=2031-06-02"'), 'both print buttons');
+    const one = (await hr.get(`/ops/weekly/${acme}/print?week=2031-06-04`)).text;
+    for (const t of [/week of 02 Jun 2031/, /Acme Test/, /Partner in charge/, /Project support 2/, /Filed &lt;early&gt;/, /03 Jun 2031/, /Print \/ Save as PDF/]) assert.match(one, t);
+    assert.doesNotMatch(one, /Audit Status|GSTR|Client feedback/, 'rows with nothing entered are left out');
+    const whole = (await hr.get('/ops/weekly/print?week=2031-06-02')).text;
+    assert.match(whole, /Filed &lt;early&gt;/); assert.match(whole, /No entry for this week|<article>/);
+    assert.match((await hr.get('/ops/weekly/print?week=2040-01-02')).text, /Nothing was entered for any client this week/);
+    const lv = await login('lakshmi.venkat'); assert.equal((await lv.get('/ops/weekly/print?week=2031-06-02')).status, 403); assert.equal((await lv.get(`/ops/weekly/${acme}/print`)).status, 403);
+    assert.ok(get("SELECT 1 FROM audit_log WHERE action = 'ops.weekly_printed'"));
+    run("DELETE FROM ops_weekly WHERE week = '2031-06-02'");
   });
 
   it('saves edits, keeps the staffing level in step and audits without free text', async () => {
@@ -1427,17 +1448,17 @@ describe('Client operations (OPS) tab', () => {
     const file = Buffer.from(await (await fetch(base + '/ops/clients/export.xlsx', { headers: { cookie: hr.cookie } })).arrayBuffer());
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load(file as any);
     const ws = wb.getWorksheet('Clients')!;
-    assert.deepEqual((ws.getRow(1).values as string[]).slice(1), ['Name', 'Unmaze URL', 'Partner in charge', 'Team', 'Delivery head', 'Project lead', 'Category (A/B/C)', 'Type of services', 'Monthly fees', 'Mandate start date', 'MSME (Yes/No)', 'MSME number', 'Type of enterprise', 'MSME certificate copy (Yes/No)', 'Registered name (MSME)']);
+    assert.deepEqual((ws.getRow(1).values as string[]).slice(1), ['Name', 'Unmaze URL', 'Partner in charge', 'Team', 'Delivery head', 'Project lead', 'Project support 1', 'Project support 2', 'Category (A/B/C)', 'Type of services', 'Monthly fees', 'Mandate start date', 'MSME (Yes/No)', 'MSME number', 'Type of enterprise', 'MSME certificate copy (Yes/No)', 'Registered name (MSME)']);
     const names = ws.getColumn(1).values as string[];
     assert.ok(names.includes('Acme Test') && !names.includes('Gone Test'), 'exited clients are not in the download');
     const sum = wb.getWorksheet('Fees summary')!; const last = sum.getRow(sum.rowCount);
-    assert.match((last.getCell(3).value as any).formula, /^SUM\(Clients!\$I\$2:/);
+    assert.match((last.getCell(3).value as any).formula, /^SUM\(Clients!\$K\$2:/);
     const row = ws.getRow(names.indexOf('Acme Test'));
     assert.match((row.getCell(5).value as any).formula, /^IFERROR\(VLOOKUP\(D\d+,Lists!/); assert.equal((row.getCell(5).value as any).result, 'Vee Head');
-    row.getCell(3).value = 'quinn two'; row.getCell(9).value = 90000;
+    row.getCell(3).value = 'quinn two'; row.getCell(11).value = 90000;
     const free = names.filter(Boolean).length + 1; // the first empty row, which already carries the delivery head formula
-    ws.getRow(free).values = ['Upload Test', 'https://upload.example.test/', 'Pat One', 'Venus - Vee Head', '', 'lee three', 'a', 'bookkeeping', 'Rs 5,000', '01 Apr 2026', 'y', 'UDYAM-XX-00-0000002'];
-    ws.getRow(free + 1).values = ['Bad Test', 'ftp://x', 'Nobody', '', '', '', 'D', '', { formula: '1+1' }];
+    ws.getRow(free).values = ['Upload Test', 'https://upload.example.test/', 'Pat One', 'Venus - Vee Head', '', 'lee three', '', '', 'a', 'bookkeeping', 'Rs 5,000', '01 Apr 2026', 'y', 'UDYAM-XX-00-0000002'];
+    ws.getRow(free + 1).values = ['Bad Test', 'ftp://x', 'Nobody', '', '', '', '', '', 'D', '', { formula: '1+1' }];
     const fd = new FormData(); fd.append('file', new Blob([new Uint8Array(await wb.xlsx.writeBuffer() as ArrayBuffer)]), 'clients.xlsx');
     await hr.get('/ops/clients/import');
     const preview = (await hr.req('POST', '/ops/clients/import/preview', undefined, { multipart: fd })).text;

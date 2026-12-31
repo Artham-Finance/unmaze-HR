@@ -126,7 +126,7 @@ function blockers(c: ClientRow, kind: Kind): string[] {
 }
 
 /* ---------- screens ---------- */
-const PRINTER = raw('<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6M7 18H4v-7a2 2 0 012-2h12a2 2 0 012 2v7h-3M7 14h10v7H7z"/></svg>');
+export const PRINTER = raw('<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6M7 18H4v-7a2 2 0 012-2h12a2 2 0 012 2v7h-3M7 14h10v7H7z"/></svg>');
 const printLink = (kind: Kind, id: number, text: string): Raw => html`<a class="btn" href="/ops/${kind}/${id}/print" title="Print" aria-label="Print the ${TITLE[kind].toLowerCase()}">${PRINTER}${text}</a>`;
 const signBadge = (s: Sign) => (s.signed_on ? badge(`Signed off ${fmtDate(s.signed_on)}`, 'ok') : badge('Not signed off', 'warn'));
 

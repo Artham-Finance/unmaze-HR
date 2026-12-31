@@ -13,6 +13,7 @@ import { needPerm, render, back, notFound, S, I, body, idParam } from '../http.t
 import { html, raw, table, form, input, select, textarea, button, badge, opts, fmtDate } from '../views.ts';
 import { today, iso } from '../clock.ts';
 import { validateUpload } from '../uploads.ts';
+import { fullName, activeEmployees } from '../lib.ts';
 import { safeCell, rawOf, textOf, parseDate, asDate, type Cellv } from '../xlsxutil.ts';
 import { looksSecret } from './setupsheets.ts';
 
@@ -24,7 +25,7 @@ export const CATEGORIES = ['A', 'B', 'C'];
 export const SERVICES = ['SaaS', 'Book keeping', 'Compliance and MIS', 'Only MIS', 'Others'];
 const ENTERPRISE = ['Micro', 'Small', 'Medium', 'NA'], YES_NO = ['Yes', 'No', 'NA'];
 
-type Key = 'name' | 'url' | 'partner' | 'team' | 'delivery_head' | 'project_lead' | 'category' | 'service_type' | 'fees' | 'mandate_start' | 'msme' | 'msme_number' | 'msme_type' | 'msme_cert' | 'msme_name';
+type Key = 'name' | 'url' | 'partner' | 'team' | 'delivery_head' | 'project_lead' | 'project_support_1' | 'project_support_2' | 'category' | 'service_type' | 'fees' | 'mandate_start' | 'msme' | 'msme_number' | 'msme_type' | 'msme_cert' | 'msme_name';
 interface Col { key: Key; header: string; width: number; max: number; also?: string[]; derived?: boolean }
 /** The client master, in the order shown on screen and in Excel. */
 const COLS: Col[] = [
@@ -34,6 +35,8 @@ const COLS: Col[] = [
   { key: 'team', header: 'Team', width: 14, max: 60 },
   { key: 'delivery_head', header: 'Delivery head', width: 22, max: 80, derived: true }, // follows the team
   { key: 'project_lead', header: 'Project lead', width: 22, max: 80 },
+  { key: 'project_support_1', header: 'Project support 1', width: 22, max: 120 },
+  { key: 'project_support_2', header: 'Project support 2', width: 22, max: 120 },
   { key: 'category', header: 'Category (A/B/C)', width: 16, max: 1, also: ['category'] },
   { key: 'service_type', header: 'Type of services', width: 22, max: 40, also: ['typeofservice'] },
   { key: 'fees', header: 'Monthly fees', width: 16, max: 20, also: ['fees', 'fee'] },
@@ -52,7 +55,7 @@ type Values = Partial<Record<Key, string | number | null>>;
 type Client = Values & { id: number; status: string; name: string; entities: number };
 interface Entity { id: number; client_id: number | null; legal_name: string; msme: string | null; enterprise_type: string | null; udyam_no: string | null; cert_copy: string | null }
 
-const SELECT = `SELECT c.id, c.name, c.status, c.team, c.url, m.partner, m.project_lead, m.category, m.service_type, m.fees, m.mandate_start
+const SELECT = `SELECT c.id, c.name, c.status, c.team, c.url, m.partner, m.project_lead, m.project_support_1, m.project_support_2, m.category, m.service_type, m.fees, m.mandate_start
   FROM clients c LEFT JOIN ops_client_master m ON m.client_id = c.id`;
 
 /* ---------- drop-down choices: kept in the database (they are people's names), edited on the client master page ---------- */
@@ -94,6 +97,14 @@ const allClients = () => (all(`${SELECT} ORDER BY c.status = 'Exit', c.team IS N
 const oneClient = (id: number) => { const c = get(`${SELECT} WHERE c.id = ?`, id) as Client | undefined; return c && withHead(c); };
 const byName = (name: string) => { const c = get(`${SELECT} WHERE c.name = ? COLLATE NOCASE`, name) as Client | undefined; return c && withHead(c); };
 const teams = () => all<{ team: string }>("SELECT DISTINCT team FROM clients WHERE team IS NOT NULL AND team != '' ORDER BY team").map((t) => t.team);
+/* Project support is picked from the employee directory, so that list needs no upkeep here. */
+const isSupport = (k: Key) => k === 'project_support_1' || k === 'project_support_2';
+const staffNames = () => activeEmployees().map((e) => fullName(e));
+/** Who looks after a client, under the client master's own headings; shown on the weekly meeting page. */
+export function clientRoles(id: number): [string, string | null][] {
+  const c = oneClient(id);
+  return (['partner', 'team', 'delivery_head', 'project_lead', 'project_support_1', 'project_support_2'] as Key[]).map((k) => [COLS.find((d) => d.key === k)!.header, (c?.[k] as string | null | undefined) || null]);
+}
 const rupees = (v: unknown) => (v == null || v === '' ? '' : `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
 const show = (k: Key, v: unknown) => (v == null || v === '' ? '—' : k === 'fees' ? rupees(v) : k === 'mandate_start' ? fmtDate(String(v)) : String(v));
 const simple = (t: string) => t.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
@@ -105,6 +116,11 @@ function parse(k: Key, text: string): { value: string | number | null; problem?:
   if (isList(k)) {
     const list = choices(k).map((c) => c.value), typed = k === 'team' ? t.split(/\s+[-–—]\s+/)[0] : t;
     if (list.length) { const v = list.find((x) => x.toLowerCase() === typed.toLowerCase()); return v ? { value: v } : { value: null, problem: `${col.header}: use one of ${list.join(', ')}` }; }
+  }
+  if (isSupport(k)) {
+    const full = staffNames().find((n) => simple(n) === simple(t)); if (full) return { value: full };
+    const first = activeEmployees().filter((e) => simple(String(e.first_name)) === simple(t)); // a first name alone, when only one person has it
+    return first.length === 1 ? { value: fullName(first[0]) } : { value: null, problem: `${col.header}: choose one person from the employee directory (full name)` };
   }
   if (k === 'category') { const v = t.toUpperCase(); return CATEGORIES.includes(v) ? { value: v } : { value: null, problem: `${col.header}: use A, B or C` }; }
   if (k === 'msme' || k === 'msme_cert') { const n = simple(t); return n === 'yes' || n === 'y' || n === 'msme' ? { value: 'Yes' } : n === 'no' || n === 'n' ? { value: 'No' } : n === 'na' ? { value: 'NA' } : { value: null, problem: `${col.header}: use Yes, No or NA` }; }
@@ -179,6 +195,7 @@ const fieldsFor = (v: Values, cols: Col[]) => html`<div class="grid3">${cols.map
   const value = String(v[c.key] ?? '');
   if (isList(c.key)) return pick(c.key, c.header, value);
   if (c.derived) return html`<label class="f"><span>${c.header}</span><input value="${value}" readonly data-head-output><small class="muted">Filled in from the team</small></label>`;
+  if (isSupport(c.key)) { const names = staffNames(); return select(c.key, c.header, opts(value && !names.includes(value) ? [...names, value] : names), value, { blank: '—' }); }
   if (c.key === 'category') return select(c.key, c.header, opts(CATEGORIES), value, { blank: '—' });
   if (c.key === 'service_type') return select(c.key, c.header, opts(SERVICES), value, { blank: '—' });
   if (c.key === 'msme') return select(c.key, 'MSME?', opts(value && !YES_NO.includes(value) ? [...YES_NO, value] : YES_NO), value, { blank: '—' });
@@ -273,7 +290,8 @@ async function workbook(): Promise<Buffer> {
   ent.columns = [{ header: 'Client', width: 30 }, { header: 'Registered name', width: 46 }, { header: 'MSME', width: 10 }, { header: 'Type of enterprise', width: 20 }, { header: 'MSME number', width: 26 }, { header: 'Certificate copy', width: 18 }];
   ent.getRow(1).font = { bold: true };
   for (const e of all<any>('SELECT e.*, c.name client FROM ops_msme e LEFT JOIN clients c ON c.id = e.client_id ORDER BY c.name IS NULL, c.name, e.legal_name')) ent.addRow([safeCell(e.client ?? 'Not matched yet'), safeCell(e.legal_name), safeCell(yesNo(e.msme)), safeCell(e.enterprise_type), safeCell(e.udyam_no), safeCell(e.cert_copy)]);
-  const lists = wb.addWorksheet('Lists'); lists.columns = [{ header: 'Team', width: 18 }, { header: 'Delivery head', width: 22 }, { header: 'Partner in charge', width: 22 }, { header: 'Project lead', width: 22 }];
+  const lists = wb.addWorksheet('Lists'); lists.columns = [{ header: 'Team', width: 18 }, { header: 'Delivery head', width: 22 }, { header: 'Partner in charge', width: 22 }, { header: 'Project lead', width: 22 }, { header: 'Employees', width: 28 }];
+  const staff = staffNames(); staff.forEach((n, i) => { lists.getCell(i + 2, 5).value = safeCell(n); });
   lists.getRow(1).font = { bold: true };
   const put = (kind: List, column: number, head = false) => choices(kind).forEach((c, i) => { lists.getCell(i + 2, column).value = safeCell(c.value); if (head) lists.getCell(i + 2, column + 1).value = safeCell(c.head ?? ''); });
   put('team', 1, true); put('partner', 3); put('project_lead', 4);
@@ -287,6 +305,8 @@ async function workbook(): Promise<Buffer> {
   const fixed = (key: Key, values: string[]) => validate(key, `"${values.join(',')}"`, `Use one of: ${values.join(', ')}`);
   fixed('category', CATEGORIES); fixed('service_type', SERVICES); fixed('msme', YES_NO); fixed('msme_cert', YES_NO); fixed('msme_type', ENTERPRISE);
   for (const [kind, column] of [['team', 'A'], ['partner', 'C'], ['project_lead', 'D']] as const) { const n = choices(kind).length; if (n) validate(kind, `Lists!$${column}$2:$${column}$${n + 1}`, 'Pick a value from the list'); }
+
+  if (staff.length) for (const k of ['project_support_1', 'project_support_2'] as const) validate(k, `Lists!$E$2:$E$${staff.length + 1}`, 'Pick a person from the list');
 
   // Totals are live formulas over the Clients sheet, so they follow any edit made there.
   const sum = wb.addWorksheet('Fees summary'); sum.columns = [{ width: 28 }, { width: 12 }, { width: 18 }];

@@ -8,6 +8,9 @@ import { html, raw, table, form, input, select, button, badge, fmtDate, opts } f
 import { fullName, activeEmployees } from '../lib.ts';
 import { today, isDate, iso, addDays, dow } from '../clock.ts';
 import { norm, syncStaffLevel } from '../opsimport.ts';
+import { clientRoles } from './opsclients.ts';
+import { PRINTER } from './opschecklists.ts';
+import { config } from '../config.ts';
 
 export const opsRouter = Router();
 const view = needPerm('ops.view'), manage = needPerm('ops.manage');
@@ -54,7 +57,7 @@ opsRouter.get('/ops', view, (req, res) => {
 const TABS = [['basic', 'Basic inputs'], ['compliance', 'Compliance'], ['deliverables', 'Deliverables'], ['others', 'Others'], ['feedback', 'Client feedback']] as const;
 type Tab = (typeof TABS)[number][0];
 type Metric = { key: string; grp: string; label: string };
-const isFixed = (m: Metric) => /^(PIC|Support)$/i.test(m.label); // who looks after the client: kept per client, not per week
+const isRole = (m: Metric) => /^(PIC|Support)$/i.test(m.label); // who looks after the client now comes from the client master, under its headings
 const isLong = (m: Metric) => /improvement|challenge|people|adhoc|appreciation|complaint/i.test(m.label);
 /** Which tab and box a row of the meeting matrix belongs to. Rows added to the workbook later land in a sensible place. */
 function placeOf(m: Metric): [Tab, string] {
@@ -79,8 +82,6 @@ const ENTRIES: [RegExp, Entry][] = [
 const entryOf = (m: Metric): Entry => (placeOf(m)[0] === 'basic' ? ENTRIES.find(([rx]) => rx.test(m.label))?.[1] ?? {} : {});
 /** The rows of the weekly meeting matrix, used until a workbook has been imported (so a new server is not left blank). */
 const STANDARD_ROWS: [string, string[]][] = [
-  ['PIC', ['PIC']],
-  ['Support', ['Support']],
   ['Basic Inputs', ['Invoice shared Date', 'Fee collection - Pending', 'Basecamp Review on tasks', 'Basecamp Review on timesheets', 'Weekly highlights shared (Latest date)']],
   ['Compliance', ['TDS workings sent date', 'TDS payments date', 'GSTR 1 workings shared date', 'GSTR 1 Filing status', 'GSTR 3B workings shared', 'GSTR 3B filing status',
     'TDS Returns', 'TDS Returns: Q1', 'TDS Returns: Q2', 'TDS Returns: Q3', 'LUT', 'DPT', 'SFT', 'ISD', 'GSTR 9']],
@@ -96,7 +97,7 @@ function weeklyFields(): Metric[] {
   const saved: Metric[] = fields('weekly'), rows = saved.length ? saved : standardFields();
   const at = rows.findIndex((m) => /^fee collection.*pending$/i.test(m.label));
   if (at >= 0 && !rows.some((m) => /pending since/i.test(m.label))) rows.splice(at + 1, 0, { key: 'fee_pending_since', grp: rows[at].grp, label: 'Fee collection - Pending since' });
-  return rows;
+  return rows.filter((m) => !isRole(m));
 }
 const isMonths = (v: string) => /^\d{1,3}(\.\d{1,2})?$/.test(v);
 const activeClients = () => all("SELECT * FROM clients WHERE status IN ('Existing','New') ORDER BY team IS NULL, team, name");
@@ -108,7 +109,6 @@ function weeklyPage(req: Request, c: any) {
   const now = new Map(all('SELECT metric, value FROM ops_weekly WHERE client_id = ? AND week = ?', c.id, week).map((x) => [x.metric as string, x.value as string]));
   const prev = new Map<string, string>(); // latest earlier entry for each row
   for (const x of all("SELECT metric, value FROM ops_weekly WHERE client_id = ? AND week < ? AND value != '' ORDER BY week", c.id, week)) prev.set(x.metric, x.value);
-  const fixed = new Map(all('SELECT metric, value FROM ops_fixed WHERE client_id = ?', c.id).map((x) => [x.metric as string, x.value as string]));
   const link = (id: number, w: string) => `/ops/weekly/${id}?week=${w}&tab=${tab}`;
   const field = (m: Metric) => {
     const e = entryOf(m), v = now.get(m.key) ?? '', last = prev.get(m.key);
@@ -120,9 +120,8 @@ function weeklyPage(req: Request, c: any) {
     ${last ? html`<small class="muted">Last: ${e.type === 'date' && isDate(last) ? fmtDate(last) : last}</small>` : ''}</label>`;
   };
   const teamNames = [...new Set(clients.map((x) => x.team || 'Unassigned'))];
-  const weekly = metrics.filter((m) => !isFixed(m));
   const panel = (key: Tab) => {
-    const mine = weekly.filter((m) => placeOf(m)[0] === key);
+    const mine = metrics.filter((m) => placeOf(m)[0] === key);
     const boxes = BOX_ORDER.filter((b) => mine.some((m) => placeOf(m)[1] === b));
     return html`<section class="boxes ${boxes.length === 1 ? 'one' : ''}" data-panel="${key}">${boxes.map((b) => html`<div class="card">${b === TABS.find(([k]) => k === key)![1] ? '' : html`<h2>${b}</h2>`}<div class="fieldgrid">${mine.filter((m) => placeOf(m)[1] === b).map(field)}</div></div>`)}</section>`;
   };
@@ -134,18 +133,60 @@ function weeklyPage(req: Request, c: any) {
   <p class="muted small">${done.size} of ${clients.length} have entries for this week.</p></aside>
   <div class="wkmain">
   <form method="get" action="/ops/weekly/${c.id}" class="filters">${input('week', 'Week (any day in it)', week, { type: 'date' })}<input type="hidden" name="tab" value="${tab}"><button class="btn" type="submit">Show</button>
-  <a class="btn" data-keep-tab href="${link(c.id, addDays(week, -7))}">← Previous week</a><a class="btn" data-keep-tab href="${link(c.id, addDays(week, 7))}">Next week →</a></form>
+  <a class="btn" data-keep-tab href="${link(c.id, addDays(week, -7))}">← Previous week</a><a class="btn" data-keep-tab href="${link(c.id, addDays(week, 7))}">Next week →</a>
+  <a class="btn" href="/ops/weekly/${c.id}/print?week=${week}" title="Print or download this client's notes">${PRINTER} This client</a>
+  <a class="btn" href="/ops/weekly/print?week=${week}" title="Print or download the whole meeting">${PRINTER} All clients</a></form>
   ${form(csrf(req), `/ops/weekly/${c.id}`, html`<input type="hidden" name="week" value="${week}"><input type="hidden" name="tab" value="${tab}">
-  <div class="card clienthead"><div><h2>${c.name}</h2><span class="muted">${c.team ? `Team ${c.team} · ` : ''}week of ${fmtDate(week)}</span></div>
-    ${metrics.filter(isFixed).map((m) => html`<label class="f"><span>${m.label}</span><input name="m_${m.key}" value="${fixed.get(m.key) ?? ''}" maxlength="200"></label>`)}</div>
+  <div class="card clienthead"><div><h2>${c.name}</h2><span class="muted">week of ${fmtDate(week)}</span></div>
+    <a class="small" href="/ops/clients/${c.id}">Change in client master</a>
+    <dl class="roles">${clientRoles(c.id).map(([label, value]) => html`<div><dt>${label}</dt><dd>${value ?? '—'}</dd></div>`)}</dl></div>
   ${html`
   <div class="tabs bigtabs" role="tablist" data-tabs="${tab}">${TABS.map(([k, label]) => {
-    const mine = weekly.filter((m) => placeOf(m)[0] === k), filled = mine.filter((m) => now.get(m.key)).length;
+    const mine = metrics.filter((m) => placeOf(m)[0] === k), filled = mine.filter((m) => now.get(m.key)).length;
     return html`<button type="button" role="tab" class="tab ${k === tab ? 'active' : ''}" data-tab="${k}">${label} <small>${filled}/${mine.length}</small></button>`;
   })}</div>
   ${TABS.map(([k]) => panel(k))}`}
-  <div class="savebar">${button('Save', 'primary')}<span class="muted small">Saves all tabs. Save before switching client or week.</span></div>`)}</div></div>`, C);
+  <div class="savebar">${button('Save', 'primary')}<span class="muted small">Saves all tabs. Save before switching client, week or printing.</span></div>`)}</div></div>`, C);
 }
+/* ---------- printout: one week's meeting notes, for one client or for every client with an entry ---------- */
+function printNotes(week: string, clients: any[], missing: string[], backTo: string): string {
+  const metrics = weeklyFields();
+  const notes = (c: any) => {
+    const now = new Map(all("SELECT metric, value FROM ops_weekly WHERE client_id = ? AND week = ? AND value != ''", c.id, week).map((x) => [x.metric as string, x.value as string]));
+    const roles = clientRoles(c.id);
+    const shown = (m: Metric) => { const v = now.get(m.key)!; return entryOf(m).type === 'date' && isDate(v) ? fmtDate(v) : v; };
+    const tabs = TABS.map(([key, label]) => ({ label, rows: metrics.filter((m) => placeOf(m)[0] === key && now.has(m.key)) })).filter((t) => t.rows.length);
+    return html`<article><h2>${c.name}</h2>
+    <table class="grid roles"><tbody>${[0, 2, 4].map((i) => html`<tr>${roles.slice(i, i + 2).map(([k, v]) => html`<th>${k}</th><td>${v ?? ''}</td>`)}</tr>`)}</tbody></table>
+    ${tabs.map((t) => html`<h3>${t.label}</h3><table class="grid notes"><tbody>${t.rows.map((m) => html`<tr><td>${entryOf(m).label ?? m.label}</td><td>${shown(m)}</td></tr>`)}</tbody></table>`)}
+    ${tabs.length ? '' : html`<p>Nothing was entered for this week.</p>`}</article>`;
+  };
+  return '<!DOCTYPE html>' + html`<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weekly meeting ${week}${clients.length === 1 ? ` - ${clients[0].name}` : ''}</title><link rel="stylesheet" href="/static/report.css"><script src="/static/app.js" defer></script></head><body>
+<div class="toolbar"><a href="${backTo}">← Back to the weekly meeting</a><button type="button" data-print>Print / Save as PDF</button></div>
+<table class="page"><thead><tr><td><img class="logo" src="/static/unmaze-logo.png" alt="Un-maze"></td></tr></thead>
+<tfoot><tr><td><div class="foot"><span>Confidential | For Internal Use Only</span><span>${config.company}</span></div></td></tr></tfoot>
+<tbody><tr><td>
+<h1>Weekly meeting: week of ${fmtDate(week)}</h1>
+${clients.length ? clients.map(notes) : html`<p>Nothing was entered for any client this week.</p>`}
+${missing.length ? html`<h2>No entry for this week (${missing.length})</h2><p>${missing.join(', ')}</p>` : ''}
+</td></tr></tbody></table></body></html>`.s;
+}
+// before /ops/weekly/:id, which would otherwise take this address
+opsRouter.get('/ops/weekly/print', view, (req, res) => {
+  const week = monday(req.query.week);
+  const entered = all("SELECT * FROM clients WHERE id IN (SELECT client_id FROM ops_weekly WHERE week = ? AND value != '') ORDER BY team IS NULL, team, name", week);
+  const have = new Set(entered.map((c) => c.id as number));
+  audit(req, 'ops.weekly_printed', 'client', 0, { week, clients: entered.length });
+  res.send(printNotes(week, entered, activeClients().filter((c) => !have.has(c.id as number)).map((c) => String(c.name)), `/ops/weekly?week=${week}`));
+});
+opsRouter.get('/ops/weekly/:id/print', view, (req, res) => {
+  const c = get('SELECT * FROM clients WHERE id = ?', idParam(req));
+  if (!c) return notFound(req, res);
+  const week = monday(req.query.week);
+  audit(req, 'ops.weekly_printed', 'client', c.id as number, { week });
+  res.send(printNotes(week, [c], [], `/ops/weekly/${c.id}?week=${week}`));
+});
 opsRouter.get('/ops/weekly', view, (req, res) => {
   const clients = activeClients(), team = S(req.query.team, 60);
   const c = clients.find((x) => x.id === I(req.query.client)) ?? clients.find((x) => x.team === team) ?? clients[0];
@@ -161,8 +202,7 @@ opsRouter.post('/ops/weekly/:id', manage, (req, res) => {
   const c = get('SELECT * FROM clients WHERE id = ?', idParam(req));
   if (!c) return notFound(req, res);
   const b = body(req), week = monday(b.week), tab = TABS.find(([k]) => k === b.tab)?.[0] ?? 'basic';
-  const stored = (m: Metric) => (isFixed(m) ? get<{ value: string }>('SELECT value FROM ops_fixed WHERE client_id = ? AND metric = ?', c.id, m.key)
-    : get<{ value: string }>('SELECT value FROM ops_weekly WHERE client_id = ? AND week = ? AND metric = ?', c.id, week, m.key))?.value ?? '';
+  const stored = (m: Metric) => get<{ value: string }>('SELECT value FROM ops_weekly WHERE client_id = ? AND week = ? AND metric = ?', c.id, week, m.key)?.value ?? '';
   for (const m of weeklyFields()) { // checked before anything is saved
     const v = S(b[`m_${m.key}`], 500), e = entryOf(m);
     if (!v || v === stored(m)) continue;
@@ -173,10 +213,9 @@ opsRouter.post('/ops/weekly/:id', manage, (req, res) => {
   tx(() => {
     for (const m of weeklyFields()) {
       if (!(`m_${m.key}` in b)) continue; // a field that was not sent is left as it is
-      const v = S(b[`m_${m.key}`], 500), fx = isFixed(m);
+      const v = S(b[`m_${m.key}`], 500);
       if (v === stored(m)) continue;
-      if (fx) run('INSERT INTO ops_fixed (client_id, metric, value, updated_by, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(client_id, metric) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at', c.id, m.key, v, req.user!.id, iso());
-      else run('INSERT INTO ops_weekly (client_id, week, metric, value, updated_by, updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(client_id, week, metric) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at', c.id, week, m.key, v, req.user!.id, iso());
+      run('INSERT INTO ops_weekly (client_id, week, metric, value, updated_by, updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(client_id, week, metric) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at', c.id, week, m.key, v, req.user!.id, iso());
       changed++;
     }
     if (changed) audit(req, 'ops.weekly_saved', 'client', c.id, { week, changed });

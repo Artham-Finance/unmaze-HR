@@ -136,11 +136,15 @@ checklist, clients & staffing, access matrices (Unmaze App, Basecamp, Dropbox), 
 access still held on exited clients or by leavers. The employee directory and the client master can be opened from both tabs.
 
 **Client master** holds, per client: name, Unmaze URL, partner in charge, team, delivery head (filled in from the team), project lead,
+project support 1 and 2 (picked from the employee directory; these six are shown, filled in, at the top of the weekly meeting),
 category (A/B/C), type of services, monthly fees, mandate start date, and MSME details (MSME yes/no, number, type of enterprise, certificate
 copy, registered name). A group client can have several registered entities; entries that could not be matched to a client with certainty
 are listed on the page to be matched. The drop-down choices are edited on that page. **Download Excel** gives those columns plus a "Fees summary" sheet with live
 totals; **Bulk upload from Excel** matches clients by name, previews every change, keeps saved values where a cell is blank, and takes a
 database backup before saving.
+
+**Weekly meeting printouts:** the printer buttons on the weekly meeting page give the saved entries for the chosen week, for one client or for all
+clients (with a list of those with no entry), to print or save as PDF.
 
 **Client onboarding** is a per-client checklist (engagement letter shared, signed, and covering scope, fee and NDA; more items can be added)
 with comments, sign-off and a printout. **Client exit** has its own checklist and lists every employee who still has access to the client

@@ -50,7 +50,7 @@ export function openDb(file = config.dbFile) {
   db.exec(SCHEMA);
   // migration: the client master gained the two MSME fields; existing rows keep NULL
   const master = (db.prepare('PRAGMA table_info(ops_client_master)').all() as Array<{ name: string }>).map((c) => c.name);
-  for (const col of ['msme', 'msme_number', 'mandate_start']) if (!master.includes(col)) db.exec(`ALTER TABLE ops_client_master ADD COLUMN ${col} TEXT`);
+  for (const col of ['msme', 'msme_number', 'mandate_start', 'project_support_1', 'project_support_2']) if (!master.includes(col)) db.exec(`ALTER TABLE ops_client_master ADD COLUMN ${col} TEXT`);
   migrateMsmeIntoClientMaster(db, file);
   // migration: the rating scale grew from 3 to 4 levels (adds "Superior Performance"); rebuild the table to widen its CHECK, keeping rows
   const sc = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'appraisal_scores'").get() as { sql: string } | undefined;

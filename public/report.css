@@ -21,6 +21,8 @@ table.three th:nth-child(1) { width: 30%; } table.three th:nth-child(2) { width:
 .draft { border: 1px dashed #b42318; color: #b42318; padding: 1mm 3mm; display: inline-block; margin: 0; }
 .rec { margin: 2mm 0; } .sign { height: 18mm; }
 table.checklist th:nth-child(1) { width: 11%; } table.checklist th:nth-child(2) { width: 43%; } table.checklist th:nth-child(3) { width: 18%; }
+table.roles th { width: 20%; background: #dbe5f1; } table.roles td { width: 30%; }
+table.notes td:first-child { width: 42%; } table.notes td:last-child { white-space: pre-wrap; }
 @media print {
   body { background: #fff; } .toolbar { display: none; }
   table.page { max-width: none; margin: 0; box-shadow: none; }
