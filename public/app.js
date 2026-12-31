@@ -30,19 +30,33 @@ document.addEventListener('submit', function (e) {
   buttons.forEach(function (b) { b.addEventListener('click', function () { show(b.dataset.tab); }); });
   show(bar.dataset.tabs);
 })();
-// Search box above a list of links (weekly meeting clients): hides the links, and team headings, that do not match.
+// Searchable drop-down of links (weekly meeting clients): typing hides the links, and team headings, that do not match.
+// Enter opens the first match; Escape or a click elsewhere closes it. Without scripts it is still a drop-down of links.
 (function () {
-  var box = document.querySelector('[data-filter-list]'); if (!box) return;
-  var list = box.parentNode.querySelector('.clientscroll');
-  box.addEventListener('input', function () {
+  var pick = document.querySelector('[data-picker]'); if (!pick) return;
+  var box = pick.querySelector('[data-filter-list]'), list = pick.querySelector('.clientscroll');
+  function filter() {
     var q = box.value.trim().toLowerCase();
     list.querySelectorAll('.clientgroup').forEach(function (g) {
       var any = false;
       g.querySelectorAll('a').forEach(function (a) { var hit = a.textContent.toLowerCase().indexOf(q) !== -1; a.hidden = !hit; any = any || hit; });
       g.hidden = !any;
     });
+    pick.querySelector('[data-no-match]').hidden = !!list.querySelector('a:not([hidden])');
+  }
+  box.addEventListener('input', filter);
+  box.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); // never submit the week form from the search box
+    var first = list.querySelector('a:not([hidden])'); if (first) first.click();
   });
-  var on = list.querySelector('a.active'); if (on) list.scrollTop = Math.max(0, on.offsetTop - list.offsetTop - list.clientHeight / 2);
+  pick.addEventListener('toggle', function () {
+    if (!pick.open) return;
+    box.value = ''; filter(); box.focus();
+    var on = list.querySelector('a.active'); if (on) list.scrollTop = Math.max(0, on.offsetTop - list.offsetTop - list.clientHeight / 2);
+  });
+  document.addEventListener('click', function (e) { if (pick.open && !pick.contains(e.target)) pick.open = false; });
+  pick.addEventListener('keydown', function (e) { if (e.key === 'Escape') { pick.open = false; pick.querySelector('summary').focus(); } });
 })();
 // Side menu: can be hidden to give the page more room. The choice is remembered on this computer.
 (function () {

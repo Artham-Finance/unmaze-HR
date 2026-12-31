@@ -148,13 +148,15 @@ function weeklyPage(req: Request, c: any) {
     return html`<section class="boxes ${boxes.length === 1 ? 'one' : ''}" data-panel="${key}">${boxes.map((b) => html`<div class="card">${b === TABS.find(([k]) => k === key)![1] ? '' : html`<h2>${b}</h2>`}<div class="fieldgrid">${mine.filter((m) => placeOf(m)[1] === b).map(field)}</div></div>`)}</section>`;
   };
   return render(req, 'NEXT GEN - Weekly meeting', html`
-  <div class="wk"><aside class="card clientlist" aria-label="Clients">
-  <input type="search" placeholder="Search client" aria-label="Search client" data-filter-list autocomplete="off">
+  <div class="wkmain">
+  <form method="get" action="/ops/weekly/${c.id}" class="filters">
+  <div class="f clientpick-f"><span class="lbl">Client</span><details class="clientpick" data-picker><summary>${c.name}</summary><div class="pickpanel">
+  <input type="search" placeholder="Type to search" aria-label="Search client" data-filter-list autocomplete="off">
   <div class="clientscroll">${teamNames.map((t) => html`<div class="clientgroup"><div class="teamname">${t}</div>${clients.filter((x) => (x.team || 'Unassigned') === t).map((x) =>
     html`<a class="${x.id === c.id ? 'active' : ''}" ${x.id === c.id ? raw('aria-current="true"') : ''} data-keep-tab href="${link(x.id, week)}"><span>${x.name}</span>${done.has(x.id) ? html`<span title="Entered for this week">✓</span>` : ''}</a>`)}</div>`)}</div>
-  <p class="muted small">${done.size} of ${clients.length} have entries for this week.</p></aside>
-  <div class="wkmain">
-  <form method="get" action="/ops/weekly/${c.id}" class="filters">${weekPicker(week)}<input type="hidden" name="tab" value="${tab}"><button class="btn" type="submit">Show</button>
+  <p class="muted small" data-no-match hidden>No client matches.</p>
+  <p class="muted small">${done.size} of ${clients.length} have entries for this week (✓).</p></div></details></div>
+  ${weekPicker(week)}<input type="hidden" name="tab" value="${tab}"><button class="btn" type="submit">Show</button>
   <a class="btn" data-keep-tab href="${link(c.id, addDays(week, -7))}">← Previous week</a><a class="btn" data-keep-tab href="${link(c.id, addDays(week, 7))}">Next week →</a>
   <a class="btn" href="/ops/weekly/${c.id}/print?week=${week}" title="Print or download this client's notes">${PRINTER} This client</a>
   <a class="btn" href="/ops/weekly/print?week=${week}" title="Print or download the whole meeting">${PRINTER} All clients</a></form>
@@ -169,7 +171,7 @@ function weeklyPage(req: Request, c: any) {
     return html`<button type="button" role="tab" class="tab ${k === tab ? 'active' : ''}" data-tab="${k}">${label} <small>${filled}/${mine.length}</small></button>`;
   })}</div>
   ${TABS.map(([k]) => panel(k))}`}
-  <div class="savebar">${button('Save', 'primary')}<span class="muted small">Saves all tabs. Save before switching client, week or printing.</span></div>`)}</div></div>`, C);
+  <div class="savebar">${button('Save', 'primary')}<span class="muted small">Saves all tabs. Save before switching client, week or printing.</span></div>`)}</div>`, C);
 }
 /* ---------- printout: one week's meeting notes, for one client or for every client with an entry ---------- */
 function printNotes(week: string, clients: any[], missing: string[], backTo: string): string {

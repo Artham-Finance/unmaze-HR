@@ -1342,7 +1342,7 @@ describe('Client operations (OPS) tab', () => {
     assert.match(home, /Human Resources \(HR\)/); assert.match(home, /href="\/ops"[^>]*>Client Operations \(OPS\)/);
     assert.doesNotMatch(home, /href="\/ops\/weekly"/);
     const ops = (await hr.get('/ops')).text;
-    assert.match(ops, /href="\/ops\/weekly"/); assert.match(ops, /href="\/clients"/); assert.doesNotMatch(ops, /href="\/leave"/);
+    assert.match(ops, /href="\/ops\/weekly"/); assert.doesNotMatch(ops, /href="\/clients"/, 'staffing is no longer on the menu'); assert.doesNotMatch(ops, /href="\/leave"/);
     assert.match(ops, /Client has exited/);
     for (const [p, rx] of [['/ops/clients', /Partner in charge[\s\S]*Acme Test/], ['/ops/clients?tab=ops', /UDYAM-XX-00-0000001/], ['/ops/access', /Level 5/], ['/ops/access?system=basecamp', /Internal project/], ['/ops/mfa', /Nobody Known/], ['/ops/weekly?team=Venus', /Invoice shared Date/]] as const) {
       const r = await hr.get(p); assert.equal(r.status, 200, p); assert.match(r.text, rx, p);
@@ -1371,7 +1371,8 @@ describe('Client operations (OPS) tab', () => {
     const key = (label: string) => get<{ key: string }>("SELECT key FROM ops_fields WHERE kind = 'weekly' AND label = ?", label)!.key;
     const page = (await hr.get(`/ops/weekly/${acme}`)).text;
     for (const t of ['Basic inputs', 'Compliance', 'Deliverables', 'Others', 'Client feedback']) assert.match(page, new RegExp(t));
-    assert.match(page, /class="card clientlist"[\s\S]*data-filter-list[\s\S]*aria-current="true"[^>]*><span>Acme Test<\/span>/);
+    assert.match(page, /<details class="clientpick" data-picker><summary>Acme Test<\/summary>[\s\S]*data-filter-list[\s\S]*aria-current="true"[^>]*><span>Acme Test<\/span>/);
+    assert.doesNotMatch(page, /clientlist|<aside class="card/, 'no side list of clients');
     assert.match(page, /<h2>Fee<\/h2>/); assert.match(page, /<h2>TDS<\/h2>/);
     for (const label of ['Partner in charge', 'Team', 'Delivery head', 'Project lead', 'Project support 1', 'Project support 2']) assert.match(page, new RegExp(`<dt>${label}</dt>`));
     assert.doesNotMatch(page, /<dt>PIC<\/dt>|>PIC<\/span>|>Support<\/span>/, 'the old PIC and Support boxes are gone');
@@ -1421,7 +1422,9 @@ describe('Client operations (OPS) tab', () => {
   it('keeps TEAM meeting minutes, carries open actions forward and prints the format', async () => {
     const hr = await login('priya.raman');
     const nav = (await hr.get('/ops/team-weekly?week=2027-01-04')).text;
-    assert.match(nav, />NEXT GEN - Weekly meeting</); assert.match(nav, />TEAM - Weekly meeting</);
+    const menu = /<nav class="side"[\s\S]*?<\/nav>/.exec(nav)![0];
+    assert.deepEqual([...menu.matchAll(/<(?:a href="[^"]*" class="[^"]*"|div class="navparent")>([^<]+)</g)].map((x) => x[1]),
+      ['Overview', 'Client master', 'Employee directory', 'Client onboarding', 'Access matrix', 'MFA status', 'Weekly meeting', 'Team', 'Next Gen', 'Client offboarding']);
     const team = /<select name="team"[\s\S]*?<option value="([^"]+)" selected/.exec(nav)![1];
     for (const t of [/Minutes of the meeting/, /Date of the meeting/, /Chaired by/, /Minutes recorded by/, /<h3>Present<\/h3>/, /value="Review of earlier action items"/, /Week 1 · 04–10 Jan 2027/]) assert.match(nav, t);
     const blank = (await hr.get(`/ops/team-weekly/print?team=${team}&week=2027-01-04`)).text;
@@ -1555,7 +1558,7 @@ describe('Client operations (OPS) tab', () => {
   it('shows the directory and the client master in both tabs, and staffs a client from the directory', async () => {
     const hr = await login('priya.raman'); const acme = clientId('Acme Test'), sneha = id('sneha.pillai');
     const ops = (await hr.get('/ops')).text;
-    assert.match(ops, /href="\/directory\?tab=ops"/); assert.match(ops, /href="\/ops\/onboarding"[\s\S]*href="\/clients"/); assert.doesNotMatch(ops, /href="\/ops\/msme"/);
+    assert.match(ops, /href="\/directory\?tab=ops"/); assert.match(ops, /href="\/ops\/onboarding"/); assert.doesNotMatch(ops, /href="\/ops\/msme"/);
     const inOps = (await hr.get('/directory?tab=ops')).text; assert.match(inOps, /href="\/ops\/weekly"/); assert.match((await hr.get(`/directory/${sneha}`)).text, /href="\/ops\/weekly"/, 'stays in the tab it was opened from');
     const home = (await hr.get('/')).text; assert.match(home, /href="\/ops\/clients\?tab=hr"/);
     const master = (await hr.get('/ops/clients?tab=hr')).text; assert.match(master, /href="\/leave"/); assert.doesNotMatch(master, /href="\/ops\/weekly"/);

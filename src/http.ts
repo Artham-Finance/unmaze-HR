@@ -37,19 +37,18 @@ export function notFound(req: Request, res: Response) {
 }
 
 /* ---------- layout ---------- */
-interface NavItem { href: string; label: string; perm?: string; group?: string; ops?: boolean }
+interface NavItem { href: string; label: string; perm?: string; group?: string; sub?: string; ops?: boolean }
 const NAV: NavItem[] = [
   // Client operations (OPS) tab
   { href: '/ops', label: 'Overview', perm: 'ops.view', ops: true },
-  { href: '/ops/weekly', label: 'NEXT GEN - Weekly meeting', perm: 'ops.view', ops: true },
-  { href: '/ops/team-weekly', label: 'TEAM - Weekly meeting', perm: 'ops.view', ops: true },
   { href: '/ops/clients', label: 'Client master', perm: 'ops.view', ops: true },
-  { href: '/ops/onboarding', label: 'Client onboarding', perm: 'ops.view', ops: true },
-  { href: '/clients', label: 'Clients & staffing', perm: 'clients.view', ops: true },
   { href: '/directory?tab=ops', label: 'Employee directory', perm: 'dir.view', ops: true },
+  { href: '/ops/onboarding', label: 'Client onboarding', perm: 'ops.view', ops: true },
   { href: '/ops/access', label: 'Access matrix', perm: 'ops.view', ops: true },
   { href: '/ops/mfa', label: 'MFA status', perm: 'ops.view', ops: true },
-  { href: '/ops/exit', label: 'Client exit', perm: 'ops.view', ops: true },
+  { href: '/ops/team-weekly', label: 'Team', perm: 'ops.view', sub: 'Weekly meeting', ops: true },
+  { href: '/ops/weekly', label: 'Next Gen', perm: 'ops.view', sub: 'Weekly meeting', ops: true },
+  { href: '/ops/exit', label: 'Client offboarding', perm: 'ops.view', ops: true },
   // Human resources (HR) tab
   { href: '/', label: 'Dashboard' },
   { href: '/directory', label: 'Directory', perm: 'dir.view' },
@@ -113,13 +112,14 @@ export function render(req: Request, title: string, content: unknown, o: { class
   const inOps = !!u && inOpsTab(req);
   const items = u ? NAV.filter((n) => !!n.ops === inOps && (!n.perm || can(u, n.perm))) : [];
   const tab = (href: string, label: string, on: boolean) => html`<a href="${href}" class="${on ? 'active' : ''}" ${on ? raw('aria-current="page"') : ''}>${label}</a>`;
-  let lastGroup: string | undefined = undefined;
+  let lastGroup: string | undefined = undefined, lastSub: string | undefined = undefined;
   const nav = items.map((n) => {
     const head = n.group && n.group !== lastGroup ? html`<div class="navgroup">${n.group}</div>` : '';
-    lastGroup = n.group;
+    const parent = n.sub && n.sub !== lastSub ? html`<div class="navparent">${n.sub}</div>` : ''; // a menu entry that only holds the ones under it
+    lastGroup = n.group; lastSub = n.sub;
     const at = n.href.split('?')[0];
     const active = at === '/' || at === '/ops' ? req.path === at : req.path === at || (at !== '/isms' && req.path.startsWith(at + '/'));
-    return html`${head}<a href="${n.href}" class="${active ? 'active' : ''}">${n.label}</a>`;
+    return html`${head}${parent}<a href="${n.href}" class="${n.sub ? 'navchild ' : ''}${active ? 'active' : ''}">${n.label}</a>`;
   });
   const cls = o.classification ?? 'Internal';
   return '<!DOCTYPE html>' + html`<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

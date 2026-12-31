@@ -169,7 +169,7 @@ opsChecklistRouter.get('/ops/exit', view, (req, res) => {
   if (asked && get('SELECT 1 FROM clients WHERE id = ?', asked)) return res.redirect(303, `/ops/exit/${asked}`);
   const active = all<ClientRow>(`${CLIENTS} WHERE c.status != 'Exit' ORDER BY c.name COLLATE NOCASE`);
   const rows = all<ClientRow>(`${CLIENTS} WHERE c.status = 'Exit' OR c.id IN (SELECT client_id FROM ops_signoff WHERE kind = 'exit') OR c.id IN (SELECT client_id FROM ops_check WHERE kind = 'exit') ORDER BY c.name COLLATE NOCASE`);
-  res.send(render(req, 'Client exit', html`
+  res.send(render(req, 'Client offboarding', html`
   <div class="card"><h2>Start a client exit</h2><form method="get" action="/ops/exit" class="filters">${select('client', 'Client', active.map((c) => [c.id, c.name] as [number, string]), '', { blank: '—', required: true })}<button class="btn primary" type="submit">Open exit form</button></form></div>
   ${table(['Client', 'Exit date', 'Access still to remove', 'Sign off', ''], rows.map((c) => { const s = signOf(c.id, 'exit'), n = accessLeft(c).length;
     return [html`<a href="/ops/exit/${c.id}">${c.name}</a>${c.status === 'Exit' ? '' : html` ${badge('still active', 'warn')}`}`, fmtDate(s.exit_date), n ? badge(`${n} line(s)`, 'bad') : badge('none', 'ok'), signBadge(s), printLink('exit', c.id, '')]; }), { empty: 'No client exits yet.' })}`, C));
